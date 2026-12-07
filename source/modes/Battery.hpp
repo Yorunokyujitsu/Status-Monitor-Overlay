@@ -44,14 +44,14 @@ public:
             static constexpr u16 X_OFFSET = 20;
             static const u16 LABEL_X = 20 + X_OFFSET;
             static const u16 VALUE_X = 240+ X_OFFSET;
-            static const u16 START_Y = 155 + Y_OFFSET;
-            static constexpr u16 LINE_HEIGHT = 18;
+            static const u16 START_Y = 145 + Y_OFFSET;
+            static constexpr u16 LINE_HEIGHT = 20;
             static constexpr u8 FONT_SIZE = 18;
             static const tsl::Color LABEL_COLOR_1= settings.catColor1;
             static const tsl::Color LABEL_COLOR_2 = settings.catColor2;
             static const tsl::Color VALUE_COLOR = settings.textColor;
             
-            renderer->drawString("Battery Stats", false, LABEL_X, 120 + Y_OFFSET, 20, LABEL_COLOR_1);
+            renderer->drawString("Battery Stats", false, LABEL_X, 105 + Y_OFFSET, 20, LABEL_COLOR_1);
             
             u16 currentY = START_Y;
             
@@ -174,9 +174,9 @@ public:
         snprintf(batteryTemp_c, sizeof(batteryTemp_c), "%.1f\u00B0C", (float)_batteryChargeInfoFields.BatteryTemperature / 1000);
         snprintf(rawCharge_c, sizeof(rawCharge_c), "%.1f%%", (float)_batteryChargeInfoFields.RawBatteryCharge / 1000);
         snprintf(batteryAge_c, sizeof(batteryAge_c), "%.1f%%", (float)_batteryChargeInfoFields.BatteryAge / 1000);
-        snprintf(voltageAvg_c, sizeof(voltageAvg_c), "%.0f mV (%ds)", batVoltageAvg, batteryFiltered ? 45 : 5);
-        snprintf(currentFlow_c, sizeof(currentFlow_c), "%+.0f mA (%ss)", batCurrentAvg, batteryFiltered ? "11.25" : "5");
-        snprintf(powerFlow_c, sizeof(powerFlow_c), "%+.3f W%s", PowerConsumption, batteryFiltered ? "" : " (5s)");
+        snprintf(voltageAvg_c, sizeof(voltageAvg_c), localizedPrintfFormat("%.0f mV (%ds)").c_str(), batVoltageAvg, batteryFiltered ? 45 : 5);
+        snprintf(currentFlow_c, sizeof(currentFlow_c), localizedPrintfFormat("%+.0f mA (%ss)").c_str(), batCurrentAvg, batteryFiltered ? "11.25" : "5");
+        snprintf(powerFlow_c, sizeof(powerFlow_c), "%+.3f W%s", PowerConsumption, batteryFiltered ? "" : localizeSubtitle(" (5s)").c_str());
         snprintf(remainingTime_c, sizeof(remainingTime_c), "%s", tempBatTimeEstimate);
 
         if (isChargerConnected) {

@@ -5,6 +5,7 @@ average_gpu_load=false
 use_old_fps_average=false
 
 [full]
+frosted_glass=true
 refresh_rate=2
 sample_rate=2
 button_move_delay=1000
@@ -26,6 +27,7 @@ background_color=#0009
 focus_background_color=#000F
 
 [mini]
+frosted_glass=true
 refresh_rate=30
 sample_rate=2
 handheld_font_size=15
@@ -107,6 +109,7 @@ border_wheel_color_4=#404F
 border_wheel_color_4_deep=#93CF
 
 [micro]
+frosted_glass=true
 refresh_rate=3
 handheld_font_size=15
 docked_font_size=15
@@ -171,6 +174,7 @@ cat_color=#2DFF
 text_color=#FFFF
 
 [fps-counter]
+frosted_glass=true
 refresh_rate=30
 sample_rate=30
 handheld_font_size=40
@@ -202,6 +206,7 @@ border_wheel_color_4=#404F
 border_wheel_color_4_deep=#93CF
 
 [fps-graph]
+frosted_glass=true
 refresh_rate=30
 sample_rate=3
 use_1080p_docked=true
@@ -243,6 +248,7 @@ border_wheel_color_4=#404F
 border_wheel_color_4_deep=#93CF
 
 [game_resolutions]
+frosted_glass=true
 refresh_rate=30
 sample_rate=2
 use_1080p_docked=true

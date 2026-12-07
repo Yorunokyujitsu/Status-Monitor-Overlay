@@ -10,7 +10,7 @@ private:
     char GPU_Load_c[32];
     char RAM_var_compressed_c[128];
     char RAM_load_bot_c[32] = "";
-    char RAM_bw_c[16] = "";       // RAM bandwidth string e.g. "2.2GB/s" (ACTMON direct)
+    char RAM_bw_c[32] = "";       // RAM bandwidth string e.g. "2.2GB/s" (ACTMON direct)
     char CPU_compressed_c[160];
     char CPU_freq_c[16];          // freq part for full CPU split mode e.g. "@1000.0"
     char CPU_Usage0[32];
@@ -37,7 +37,7 @@ private:
     char SOC_volt_c[16];
     char RES_var_compressed_c[32];
     char READ_var_compressed_c[32];
-    char DTC_c[32];
+    char DTC_c[128];
 
     static constexpr uint32_t margin = 4;
     // Extra vertical gap between the two rows of a stacked/split metric, in pixels.
@@ -120,11 +120,7 @@ private:
     bool plusFocusWasActive = false;             // edge-detect: was active last handleInput frame
     bool swipeClearOnRelease = false;
     bool focusClearOnRelease = false;            // deferred frame-limiter re-enable after focus ends
-    // Deferred layer position: set true when setPosBottom changes so that
-    // setLayerPos() is called at the END of the next draw frame, after the
-    // buffer already shows the bar at the new base_y. Calling setLayerPos()
-    // on the same frame as Initialized=false causes a one-frame desync where
-    // the VI layer moves before the buffer has been redrawn.
+    // Apply the new capture coordinates in the first draw after a move.
     bool pendingLayerPos = false;
     Thread swipePollThread;
 
@@ -198,7 +194,7 @@ private:
     inline void swFormat(char* buf, size_t n) const {
         const uint64_t el = swElapsedNs(armTicksToNs(armGetSystemTick()));
         const uint64_t hundredths = el / 10'000'000ULL;   // ns -> 0.01 s units
-        snprintf(buf, n, "%llu.%02llu s",
+        snprintf(buf, n, localizedPrintfFormat("%llu.%02llu s").c_str(),
                  (unsigned long long)(hundredths / 100ULL),
                  (unsigned long long)(hundredths % 100ULL));
     }
@@ -522,6 +518,17 @@ private:
         } while (!leventWait(&microSwipeExitEvent, POLL_NS));
     }
 
+    u64 lastServicePollTick = 0;
+
+    void updateGlassRate() const {
+        const tsl::Color background = plusFocusActive.load(std::memory_order_acquire)
+            ? settings.focusBackgroundColor : settings.backgroundColor;
+        const bool glass = background.a && ult::useFrostedGlass && !ult::disableTransparency &&
+            !ult::limitedMemory && !ult::glassFallback.load(std::memory_order_acquire) &&
+            (ult::currentHeapSize != ult::OverlayHeapSize::Size_6MB || compactPanelFrame);
+        TeslaFPS = glass ? 60 : settings.refreshRate;
+    }
+
 public:
     MicroOverlay() { 
         tsl::hlp::requestForeground(false);
@@ -530,9 +537,9 @@ public:
         GetConfigSettings(&settings);
 
         // Determine 1080p docked mode.  ult::windowedLayerPixelPerfect is set by
-        // main() via setup1080pIfEnabled("micro", 1920,480, 1920,240) before
+        // main() via setupMicroFramebuffer() before
         // tsl::loop<>.  In 1080p mode the framebuffer is 1920×480 (non-limited)
-        // or 1920×240 (limited) — full display width, reduced height so the bar
+        // or a compact strip (1920×128 on 4 MB) — full display width, reduced height so the bar
         // covers only the top or bottom fraction of the screen.
         const bool is1080p = ult::windowedLayerPixelPerfect;
 
@@ -560,7 +567,7 @@ public:
         // For the standard limited-memory 1280-wide framebuffer, scale is 1.5×:
         //   bottomVI = 1080 - FramebufferHeight * 1.5
         if (settings.setPosBottom) {
-            if (is1080p || ult::limitedMemory) {
+            if (is1080p || compactPanelFrame) {
                 // cfg::LayerHeight already includes any underscan expansion applied
                 // by updateLayerSize() before the overlay was constructed, so
                 //   layerY = 1080 - cfg::LayerHeight
@@ -580,7 +587,8 @@ public:
         }
         mutexInit(&mutex_BatteryChecker);
         mutexInit(&mutex_Misc);
-        TeslaFPS = settings.refreshRate;
+        monitorSensorRate = settings.refreshRate;
+        updateGlassRate();
         systemtickfrequency_impl /= settings.refreshRate;
         FullMode = false;
         //alphabackground = 0x0;
@@ -667,6 +675,8 @@ public:
         threadWaitForExit(&swipePollThread);
         threadClose(&swipePollThread);
         CloseThreads();
+        monitorSensorRate = 0;
+        TeslaFPS = 60;
         fixForeground = true;
         FullMode = true;
     }
@@ -840,6 +850,9 @@ public:
     virtual tsl::elm::Element* createUI() override {
 
         auto* Status = new tsl::elm::CustomDrawer([this](tsl::gfx::Renderer *renderer, u16 x, u16 y, u16 w, u16 h) {
+            // The low-memory root is a bare drawer, not HeaderOverlayFrame.
+            // Clear every dequeued RGBA4444 buffer before drawing the bar.
+            if (ult::limitedMemory) renderer->clearScreen();
             cachedMargin = renderer->getTextDimensions("CPUGPURAMSOCBAT[]", false, fontsize).second;
             if (!Initialized) {
                 //cachedMargin = renderer->drawString(" ", false, 0, 0, fontsize, renderer->a(0x0000)).first;
@@ -875,7 +888,14 @@ public:
                 tsl::hlp::requestForeground(false);
             }
             
-            //renderer->drawRect(0, 0, tsl::cfg::FramebufferWidth, cachedMargin + 4, a(settings.backgroundColor));
+            // setLayerPos updates capture coordinates now. The renderer commits
+            // the VI position with this frame at presentation.
+            if (pendingLayerPos) {
+                pendingLayerPos = false;
+                const u32 layerH = tsl::cfg::LayerHeight;
+                const u32 layerY = settings.setPosBottom && layerH < 1080u ? 1080u - layerH : 0u;
+                renderer->setLayerPos(0u, layerY);
+            }
             // Update render items so tmpIsGrid is correct before bar draw
             prepareRenderItems();
             calculateLayoutMetrics(renderer);
@@ -895,7 +915,9 @@ public:
                 const uint16_t barBgColor = plusFocusActive.load(std::memory_order_acquire)
                     ? settings.focusBackgroundColor
                     : settings.backgroundColor;
-                renderer->drawRect(0, barY, tsl::cfg::FramebufferWidth, barH, a(barBgColor));
+                const auto color = a(barBgColor);
+                if (!drawPanelGlass(renderer, 0, barY, tsl::cfg::FramebufferWidth, barH, 0, color))
+                    renderer->drawRect(0, barY, tsl::cfg::FramebufferWidth, barH, color);
             }
 
             
@@ -2512,27 +2534,13 @@ public:
                 }
             }
 
-            // ── Deferred layer position ───────────────────────────────────────
-            // Applied here — after the buffer is fully drawn at the new base_y —
-            // so the VI layer only moves once the pixels are already correct.
-            // Doing this inside the draw lambda ensures the layer move and the
-            // freshly-drawn frame are presented atomically from the user's view.
-            if (pendingLayerPos) {
-                pendingLayerPos = false;
-                const bool need1080pPos = ult::windowedLayerPixelPerfect;
-                const bool needLimitPos = !need1080pPos && ult::limitedMemory;
-                if (need1080pPos || needLimitPos) {
-                    if (settings.setPosBottom) {
-                        const uint32_t layerH = static_cast<uint32_t>(tsl::cfg::LayerHeight);
-                        const uint32_t layerY = (layerH < 1080u) ? (1080u - layerH) : 0u;
-                        tsl::gfx::Renderer::get().setLayerPos(0u, layerY);
-                    } else {
-                        tsl::gfx::Renderer::get().setLayerPos(0u, 0u);
-                    }
-                }
-            }
         });
         
+        // HeaderOverlayFrame reserves 179 pixels for menu chrome, which is
+        // larger than the 4 MB strip. Micro uses absolute framebuffer coordinates
+        // and has no interactive list or header, so draw directly in that case.
+        if (ult::limitedMemory) return Status;
+
         tsl::elm::HeaderOverlayFrame* rootFrame = new tsl::elm::HeaderOverlayFrame("", "");
         rootFrame->setContent(Status);
         return rootFrame;
@@ -2542,15 +2550,21 @@ public:
         if (triggerExitNow)
             return;
 
-        if (!SaltySD) {
-            SaltySD = CheckPort();
+        updateGlassRate();
+        const u64 nowTick = armGetSystemTick();
+        if (!lastServicePollTick || nowTick - lastServicePollTick >= systemtickfrequency / settings.refreshRate) {
+            lastServicePollTick = nowTick;
+            if (!SaltySD) {
+                SaltySD = CheckPort();
 
-            if (SaltySD) {
-                LoadSharedMemory();
-                //Assign NX-FPS to default core
-                threadCreate(&t6, CheckIfGameRunning, NULL, NULL, 0x1000, 0x38, -2);
-                threadStart(&t6);
+                if (SaltySD) {
+                    LoadSharedMemory();
+                    //Assign NX-FPS to default core
+                    threadCreate(&t6, CheckIfGameRunning, NULL, NULL, 0x1000, 0x38, -2);
+                    threadStart(&t6);
+                }
             }
+            apmGetPerformanceMode(&performanceMode);
         }
 
         //static bool triggerExit = false;
@@ -2567,8 +2581,6 @@ public:
         //    tsl::Overlay::get()->close();
         //    return;
         //}
-
-        apmGetPerformanceMode(&performanceMode);
 
         // ── Dock-state-change auto-relaunch (mirrors Mini) ────────────────
         // When use_1080p_docked is enabled, dock↔undock while Micro is open
@@ -2631,7 +2643,6 @@ public:
         // the frame limiter is off (e.g. during drag/reposition).  The render
         // loop may call update() at vsync speed (~60 fps) while repositioning,
         // but we only rebuild the display strings at 1/sampleRate intervals.
-        const u64 nowTick = armGetSystemTick();
         const u64 pollIntervalTicks = systemtickfrequency / settings.sampleRate;
         // Snapshot the game state once for this update. A flip (game start/exit,
         // HOME / return) forces an immediate data refresh so the strings match the
@@ -2839,19 +2850,19 @@ public:
                     // >= 10 GB/s: 1 decimal place
                     const unsigned bwInt = ramBW_MBs / 1000;
                     const unsigned bwDec = (ramBW_MBs % 1000) / 100;
-                    snprintf(RAM_bw_c, sizeof(RAM_bw_c), "%u.%u GB/s", bwInt, bwDec);
+                    snprintf(RAM_bw_c, sizeof(RAM_bw_c), localizedPrintfFormat("%u.%u GB/s").c_str(), bwInt, bwDec);
                 } else if (ramBW_MBs >= 1000) {
                     // 1–9.99 GB/s: 2 decimal places
                     const unsigned bwInt = ramBW_MBs / 1000;
                     const unsigned bwDec = (ramBW_MBs % 1000) / 10;
-                    snprintf(RAM_bw_c, sizeof(RAM_bw_c), "%u.%02u GB/s", bwInt, bwDec);
+                    snprintf(RAM_bw_c, sizeof(RAM_bw_c), localizedPrintfFormat("%u.%02u GB/s").c_str(), bwInt, bwDec);
                 } else {
                     // < 1 GB/s: 2 decimal places, leading "0."
                     const unsigned bwDec = ramBW_MBs / 10;
-                    snprintf(RAM_bw_c, sizeof(RAM_bw_c), "0.%02u GB/s", bwDec);
+                    snprintf(RAM_bw_c, sizeof(RAM_bw_c), localizedPrintfFormat("0.%02u GB/s").c_str(), bwDec);
                 }
             } else {
-                snprintf(RAM_bw_c, sizeof(RAM_bw_c), "0.00 GB/s");
+                snprintf(RAM_bw_c, sizeof(RAM_bw_c), "%s", localizeSubtitle("0.00 GB/s").c_str());
             }
         }
         if (settings.showRAMLoad && settings.showRAMLoadCPUGPU) {
@@ -3312,7 +3323,7 @@ public:
             float readSpeed = 0.0f;
             memcpy(&readSpeed, &(NxFps->readSpeedPerSecond), sizeof(float));
             if (readSpeed != 0.f) {
-                snprintf(READ_var_compressed_c, sizeof(READ_var_compressed_c), "%.2f MiB/s", readSpeed / 1048576.f);
+                snprintf(READ_var_compressed_c, sizeof(READ_var_compressed_c), localizedPrintfFormat("%.2f MiB/s").c_str(), readSpeed / 1048576.f);
             } else {
                 strcpy(READ_var_compressed_c, "n/d");
             }
@@ -3343,7 +3354,10 @@ public:
             } else {
                 time_t rawtime = time(NULL);
                 struct tm *timeinfo = localtime(&rawtime);
-                strftime(DTC_c, sizeof(DTC_c), settings.dtcFormat.c_str(), timeinfo);
+                strftime(DTC_c, sizeof(DTC_c), localizeSubtitle(settings.dtcFormat).c_str(), timeinfo);
+                #if USING_WIDGET_DIRECTIVE
+                ult::localizeTimeStr(DTC_c);
+                #endif
             }
         }
 
@@ -3416,11 +3430,8 @@ public:
 
                         {
                             const bool need1080pPos = ult::windowedLayerPixelPerfect;
-                            const bool needLimitPos = !need1080pPos && ult::limitedMemory;
+                            const bool needLimitPos = !need1080pPos && compactPanelFrame;
                             if (need1080pPos || needLimitPos) {
-                                // Defer setLayerPos to end of next draw frame so the
-                                // buffer is redrawn at the new base_y before the VI
-                                // layer moves — prevents one-frame desync flash.
                                 pendingLayerPos = true;
                             }
                         }
@@ -3464,11 +3475,8 @@ public:
             // fill the full display height (limited-memory or 1080p modes).
             {
                 const bool need1080pPos = ult::windowedLayerPixelPerfect;
-                const bool needLimitPos = !need1080pPos && ult::limitedMemory;
+                const bool needLimitPos = !need1080pPos && compactPanelFrame;
                 if (need1080pPos || needLimitPos) {
-                    // Defer setLayerPos to end of next draw frame so the
-                    // buffer is redrawn at the new base_y before the VI
-                    // layer moves — prevents one-frame desync flash.
                     pendingLayerPos = true;
                 }
             }

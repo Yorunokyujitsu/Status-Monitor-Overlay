@@ -1,0 +1,166 @@
+name: Build Status-Monitor-Overlay
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: Release type
+        type: choice
+        default: latest
+        options:
+          - latest
+          - prerelease
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+
+    env:
+      DEVKITPRO: /opt/devkitpro
+      DEVKITA64: /opt/devkitpro/devkitA64
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git gh ca-certificates build-essential zip python3
+
+          dkp-pacman -S --needed --noconfirm \
+            switch-tools switch-curl switch-zlib switch-mbedtls
+
+          printf '%s\n' "$DEVKITA64/bin" "$DEVKITPRO/tools/bin" \
+            "$DEVKITPRO/portlibs/switch/bin" >> "$GITHUB_PATH"
+
+      - name: Update submodules
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$GITHUB_REF_TYPE" = branch
+
+          git submodule sync --recursive
+
+          git submodule update --init --remote --checkout \
+            lib/Atmosphere-libs lib/libultrahand
+          git -C lib/Atmosphere-libs submodule update --init --recursive
+          git -C lib/libultrahand submodule update --init --recursive
+          git add lib/Atmosphere-libs lib/libultrahand
+
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Update submodules"
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          fi
+
+          git submodule status
+
+      - name: Apply Status Monitor glass patch
+        working-directory: lib/libultrahand
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(text, old, new):
+              if new and new in text:
+                  return text
+              if text.count(old) != 1:
+                  raise SystemExit(f"Patch target missing or ambiguous: {old[:100]}")
+              return text.replace(old, new, 1)
+
+          tesla = Path("libtesla/include/tesla.hpp")
+          glass = Path("libultra/source/glass.cpp")
+
+          t = tesla.read_text(encoding="utf-8")
+          g = glass.read_text(encoding="utf-8")
+
+          t = replace_once(
+              t,
+              "if (s_curLive.load(std::memory_order_acquire) || fadeNs < 70'000'000ULL || !canFade) fadeNs = 0;",
+              "if (lastMode == \"micro\" || lastMode == \"fps_counter\" || s_curLive.load(std::memory_order_acquire) || fadeNs < 70'000'000ULL || !canFade) fadeNs = 0;"
+          )
+
+          t = replace_once(
+              t,
+              "ult::glass::ensureRunning();\n                ult::glass::wakeForShow(ult::nowNs());",
+              "ult::glass::ensureRunning();\n                ult::glass::s_stripX.store(ult::layerEdge, std::memory_order_release);\n                ult::glass::wakeForShow(ult::nowNs());"
+          )
+
+          t = replace_once(
+              t,
+              "if (s_textBorder && (2u * color.r + 5u * color.g + color.b) >= 48u)",
+              "if (s_textBorder)"
+          )
+
+          old_init = "if (vic::s_state < 0 && dc::mapped()) vic::init();"
+
+          new_init = """if (loopSession != s_session.load(std::memory_order_acquire) && vic::s_state < 0 && dc::mapped()) {
+                          if (!boosted) {
+                              svcSetThreadPriority(CUR_THREAD_HANDLE, kBoostPrio);
+                              boosted = true;
+                          }
+                          vic::init();
+                      }"""
+
+          if new_init not in g:
+              g = replace_once(
+                  g,
+                  old_init,
+                  ""
+              )
+
+              g = replace_once(
+                  g,
+                  "const u32 session = s_session.load(std::memory_order_acquire);\n            const u64 t0 = ult::nowNs();",
+                  new_init + "\n            const u32 session = s_session.load(std::memory_order_acquire);\n            const u64 t0 = ult::nowNs();"
+              )
+
+          tesla.write_text(t, encoding="utf-8")
+          glass.write_text(g, encoding="utf-8")
+
+          print("Status Monitor glass patch applied.")
+          PY
+
+      - name: Build Status-Monitor-Overlay
+        run: make -j"$(nproc)"
+
+      - name: Package Status-Monitor-Overlay
+        run: |
+          test -d out/config/status-monitor/lang
+          test ! -e out/config/status-monitor/config.ini.template
+          cd out
+          zip -qr ../Status-Monitor-Overlay.zip switch config
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+        run: |
+          version="$(awk '$1 == "APP_VERSION" && $2 == ":=" {print $3; exit}' Makefile | tr -d '\r')"
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+([-+][A-Za-z0-9.-]+)?$ ]]
+
+          if [[ "$RELEASE_TYPE" == "prerelease" ]]; then
+            flags=(--prerelease --latest=false)
+          else
+            flags=(--prerelease=false --latest)
+          fi
+
+          if gh release view "$version" >/dev/null 2>&1; then
+            gh release upload "$version" Status-Monitor-Overlay.zip --clobber
+            gh release edit "$version" "${flags[@]}"
+          else
+            gh release create "$version" Status-Monitor-Overlay.zip \
+              --target "$(git rev-parse HEAD)" \
+              --title "Status-Monitor-Overlay v${version} (Personal Use)" \
+              --notes "Personal build of Status-Monitor-Overlay v${version}." \
+              "${flags[@]}"
+          fi

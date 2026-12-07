@@ -26,7 +26,7 @@ private:
     char mini_gpu_temp_c[16] = "";    // GPU die temp string e.g. "48°C"
     char mini_ram_temp_c[16] = "";    // RAM die temp string e.g. "45°C"
     char MINI_RAM_load_bot_c[32] = ""; // RAM load split row 2: "total%@freq"
-    char MINI_RAM_bw_c[16] = "";       // RAM bandwidth string e.g. "2.2GB/s" (ACTMON direct)
+    char MINI_RAM_bw_c[32] = "";       // RAM bandwidth string e.g. "2.2GB/s" (ACTMON direct)
     char MINI_CPU_compressed_c[42] = "";
     char MINI_GPU_Load_c[20] = "";
     char MINI_RAM_var_compressed_c[35] = "";
@@ -176,7 +176,7 @@ private:
     inline void swFormat(char* buf, size_t n) const {
         const uint64_t el = swElapsedNs(armTicksToNs(armGetSystemTick()));
         const uint64_t hundredths = el / 10'000'000ULL;   // ns -> 0.01 s units
-        snprintf(buf, n, "%llu.%02llu s",
+        snprintf(buf, n, localizedPrintfFormat("%llu.%02llu s").c_str(),
                  (unsigned long long)(hundredths / 100ULL),
                  (unsigned long long)(hundredths % 100ULL));
     }
@@ -226,7 +226,7 @@ private:
             const int layerViX   = std::max(0, std::min(contentViX - (int)framePadding, maxLayerX));
             _frameOffsetX1080 = contentViX - layerViX;
 
-            if (!ult::limitedMemory) {
+            if (!compactPanelFrame) {
                 // Full 1080p: layer is 832x1080 at Y=0 — always top+bottom anchored.
                 tsl::gfx::Renderer::get().setLayerPos(layerViX, 0);
                 return;
@@ -283,7 +283,7 @@ private:
             tsl::gfx::Renderer::get().setLayerPos(layerViX, layerViY);
             return;
         }
-        if (!ult::limitedMemory) return;
+        if (!compactPanelFrame) return;
         const int pos = std::max(std::min(
             (int)(frameOffsetX * 1.5f + 0.5f) - tsl::impl::currentUnderscanPixels.first,
             1280 - 32 - tsl::impl::currentUnderscanPixels.first), 0);
@@ -319,7 +319,7 @@ public:
         // The layer slides vertically between top-anchor (Y=0) and bottom-anchor (Y=526)
         // so one edge is always anchored for screenshots.
         // In full 1080p: framebuffer is 832×1080 — full height, always anchored top+bottom.
-        const bool isLimited1080p = is1080p && ult::limitedMemory;
+        const bool isLimited1080p = is1080p && compactPanelFrame;
         displayScale = is1080p ? 1.5f : 1.0f;
         screenWidth  = is1080p ?  832 : 1280;   // framebuffer width in 1080p mode
         screenHeight = isLimited1080p ? 554 : (is1080p ? 1080 : 720);
@@ -376,7 +376,8 @@ public:
         updateLayerPos();
         
         FullMode = false;
-        TeslaFPS = settings.refreshRate;
+        monitorSensorRate = settings.refreshRate;
+        updateGlassRate();
         systemtickfrequency_impl /= settings.refreshRate;
         deactivateOriginalFooter = true;
         realVoltsPolling = settings.realVolts;
@@ -600,7 +601,7 @@ public:
                     }
                 }
 
-                if (ult::limitedMemory) {
+                if (compactPanelFrame) {
                     static auto lastUnderscanPixels = std::make_pair(0, 0);
 
                     if (lastUnderscanPixels != tsl::impl::currentUnderscanPixels) {
@@ -678,12 +679,14 @@ public:
         }
 
         CloseThreads();
+        monitorSensorRate = 0;
+        TeslaFPS = 60;
         FullMode = true;
         fixForeground = true;
         //tsl::hlp::requestForeground(true);
         //alphabackground = 0xD;
         deactivateOriginalFooter = false;
-        if (ult::limitedMemory)
+        if (compactPanelFrame)
             ult::layerEdge = (ult::useRightAlignment && ult::correctFrameSize) ? (1280 - 448) : 0;
     }
 
@@ -1181,7 +1184,7 @@ public:
                         // Calculate width based on the datetime format
                         // Use multiple sample dates to ensure longest possible textual output
                     
-                        char sampleDateTime[64];
+                        char sampleDateTime[128];
                         size_t maxWidth = 0;
                     
                         // Representative dates that produce long names in most locales
@@ -1203,7 +1206,7 @@ public:
                             t.tm_sec  = 59;
                             mktime(&t); // normalize (sets weekday, etc.)
                     
-                            strftime(sampleDateTime, sizeof(sampleDateTime), settings.dtcFormat.c_str(), &t);
+                            strftime(sampleDateTime, sizeof(sampleDateTime), localizeSubtitle(settings.dtcFormat).c_str(), &t);
 
                             if (settings.showStackedDTC) {
                                 // When stacked, the line is split at DIVIDER_SYMBOL into 2 rows.
@@ -1705,7 +1708,7 @@ public:
                 const int minFrameX1080 = ((int)framePadding * 2 + 2) / 3;
                 frameOffsetX = std::max(minFrameX1080, std::min(frameOffsetX, 1280));
 
-                if (ult::limitedMemory) {
+                if (compactPanelFrame) {
                     // Limited 1080p (832x554): frameOffsetY is in 720 logical space (0..720).
                     // updateLayerPos() maps it to _frameOffsetY1080 (0..553) and picks the
                     // correct VI Y anchor.  Clamp frameOffsetY using the same dead-zone-
@@ -1750,7 +1753,7 @@ public:
                 clippingOffsetY = 0;
             }
             // In limited memory mode, correct frameOffsetX first, then calculate _frameOffsetX
-            else if (ult::limitedMemory) {
+            else if (compactPanelFrame) {
                 // Calculate valid range for frameOffsetX (in full 1280px coordinate space)
                 const int minFrameX = framePadding - cachedBaseX;
                 const int maxFrameX = screenWidth - framePadding - overlayWidth - cachedBaseX;
@@ -1808,7 +1811,7 @@ public:
             // bordered rect nor its colour wheel are built/drawn.
             const s32 borderOffset = settings.useBorder ? 1 : 0;
             // Apply to all drawing calls
-            renderer->drawRoundedRectSingleThreaded(
+            drawRoundedPanel(renderer,
                 cachedBaseX + _frameOffsetX + clippingOffsetX + borderOffset, 
                 cachedBaseY + drawY + clippingOffsetY + borderOffset,
                 overlayWidth - (2*borderOffset),
@@ -4058,7 +4061,16 @@ public:
         return rootFrame;
     }
 
+    void updateGlassRate() const {
+        const tsl::Color background = isDragging ? settings.focusBackgroundColor : settings.backgroundColor;
+        const bool glass = background.a && ult::useFrostedGlass && !ult::disableTransparency &&
+            !ult::limitedMemory && !ult::glassFallback.load(std::memory_order_acquire) &&
+            (ult::currentHeapSize != ult::OverlayHeapSize::Size_6MB || compactPanelFrame);
+        TeslaFPS = glass ? 60 : settings.refreshRate;
+    }
+
     virtual void update() override {
+        updateGlassRate();
         if (triggerExitNow)
             return;
     
@@ -4370,19 +4382,19 @@ public:
                         // >= 10 GB/s: 1 decimal place
                         const unsigned bwInt = ramBW_MBs / 1000;
                         const unsigned bwDec = (ramBW_MBs % 1000) / 100;
-                        snprintf(MINI_RAM_bw_c, sizeof(MINI_RAM_bw_c), "%u.%u GB/s", bwInt, bwDec);
+                        snprintf(MINI_RAM_bw_c, sizeof(MINI_RAM_bw_c), localizedPrintfFormat("%u.%u GB/s").c_str(), bwInt, bwDec);
                     } else if (ramBW_MBs >= 1000) {
                         // 1–9.99 GB/s: 2 decimal places
                         const unsigned bwInt = ramBW_MBs / 1000;
                         const unsigned bwDec = (ramBW_MBs % 1000) / 10;
-                        snprintf(MINI_RAM_bw_c, sizeof(MINI_RAM_bw_c), "%u.%02u GB/s", bwInt, bwDec);
+                        snprintf(MINI_RAM_bw_c, sizeof(MINI_RAM_bw_c), localizedPrintfFormat("%u.%02u GB/s").c_str(), bwInt, bwDec);
                     } else {
                         // < 1 GB/s: 2 decimal places, leading "0."
                         const unsigned bwDec = ramBW_MBs / 10;
-                        snprintf(MINI_RAM_bw_c, sizeof(MINI_RAM_bw_c), "0.%02u GB/s", bwDec);
+                        snprintf(MINI_RAM_bw_c, sizeof(MINI_RAM_bw_c), localizedPrintfFormat("0.%02u GB/s").c_str(), bwDec);
                     }
                 } else {
-                    snprintf(MINI_RAM_bw_c, sizeof(MINI_RAM_bw_c), "0.00 GB/s");
+                    snprintf(MINI_RAM_bw_c, sizeof(MINI_RAM_bw_c), "%s", localizeSubtitle("0.00 GB/s").c_str());
                 }
             }
 
@@ -5031,7 +5043,7 @@ public:
                 readEmitted = true;
                 char Temp_s[24];
                 if ((NxFps->readSpeedPerSecond) != 0.f) {
-                    snprintf(Temp_s, sizeof(Temp_s), "%.2f MiB/s", (NxFps->readSpeedPerSecond) / 1048576.f);
+                    snprintf(Temp_s, sizeof(Temp_s), localizedPrintfFormat("%.2f MiB/s").c_str(), (NxFps->readSpeedPerSecond) / 1048576.f);
                 } else {
                     strcpy(Temp_s, "n/d");
                 }
@@ -5047,10 +5059,13 @@ public:
                     swFormat(swStr, sizeof(swStr));
                     strcat(Temp, swStr);
                 } else {
-                    char dateTimeStr[64];
+                    char dateTimeStr[128];
                     time_t rawtime = time(NULL);
                     struct tm *timeinfo = localtime(&rawtime);
-                    strftime(dateTimeStr, sizeof(dateTimeStr), settings.dtcFormat.c_str(), timeinfo);
+                    strftime(dateTimeStr, sizeof(dateTimeStr), localizeSubtitle(settings.dtcFormat).c_str(), timeinfo);
+                    #if USING_WIDGET_DIRECTIVE
+                    ult::localizeTimeStr(dateTimeStr);
+                    #endif
                     if (settings.showStackedDTC) {
                         // Split at DIVIDER_SYMBOL: top half goes on row 1, bottom half on row 2.
                         // If the user's format has no DIVIDER_SYMBOL, fall back to the whole
@@ -5205,11 +5220,11 @@ public:
         // For limited 1080p: frameOffsetY is in 720 logical space (0..720).
         // screenHeight is 554 (the buffer height) which would clamp incorrectly.
         // Use the 720 logical space for Y clamping; updateLayerPos handles the mapping.
-        const int logicalScreenH = (ult::windowedLayerPixelPerfect && ult::limitedMemory) ? 720 : screenHeight;
-        const int logicalOverlayH = (ult::windowedLayerPixelPerfect && ult::limitedMemory)
+        const int logicalScreenH = (ult::windowedLayerPixelPerfect && compactPanelFrame) ? 720 : screenHeight;
+        const int logicalOverlayH = (ult::windowedLayerPixelPerfect && compactPanelFrame)
             ? (int)((overlayHeight / 1.5f) + 0.5f)  // convert buffer px back to 720 logical space
             : overlayHeight;
-        const int logicalPadding = (ult::windowedLayerPixelPerfect && ult::limitedMemory)
+        const int logicalPadding = (ult::windowedLayerPixelPerfect && compactPanelFrame)
             ? (int)((framePadding / 1.5f) + 0.5f)
             : (int)framePadding;
         const int minY = -cachedBaseY + logicalPadding;
@@ -5225,7 +5240,7 @@ public:
         // brief "stuck at the bottom" feeling when holding up out of the bottom edge.
         const int maxLayerY1080 = (int)tsl::cfg::ScreenHeight - (int)tsl::cfg::LayerHeight;
         const int maxBufY1080   = screenHeight - (int)framePadding - (int)overlayHeight;
-        const int maxY = (ult::windowedLayerPixelPerfect && ult::limitedMemory)
+        const int maxY = (ult::windowedLayerPixelPerfect && compactPanelFrame)
             ? std::max(minY, (int)((maxLayerY1080 + std::max(0, maxBufY1080)) / 1.5f))
             : (logicalScreenH - logicalOverlayH - cachedBaseY - logicalPadding);
 
@@ -5243,7 +5258,7 @@ public:
         // every other mode), which is exactly the inconsistency the user feels when
         // toggling between modes.  Multiplying Y deltas by 1.5 in full 1080p only makes
         // the visible rate match across all modes and both axes.
-        const float yMovementScale = (ult::windowedLayerPixelPerfect && !ult::limitedMemory) ? 1.5f : 1.0f;
+        const float yMovementScale = (ult::windowedLayerPixelPerfect && !compactPanelFrame) ? 1.5f : 1.0f;
         
         const bool plusDragReady = buttonState.plusDragActive.load(std::memory_order_acquire);
 

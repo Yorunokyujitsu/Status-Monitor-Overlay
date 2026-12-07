@@ -177,6 +177,41 @@ public:
     }
 };
 
+// Reuse the library's native toggle drawing, but keep A for launching the mode.
+// X is the only key that changes the persisted glass preference.
+class ModeGlassItem : public tsl::elm::ToggleListItem {
+public:
+    ModeGlassItem(const std::string& title, const char* section)
+        : tsl::elm::ToggleListItem(title, modeGlassEnabled(section), "On", "Off"),
+          section(section) {}
+
+    bool onClick(u64 keys) override {
+        if (keys & KEY_X) {
+            if (!modeGlassSupported()) return false;
+            const bool enabled = !getState();
+            ult::setIniFileValue(configIniPath, section, "frosted_glass", enabled ? "true" : "false");
+            const bool saved = modeGlassEnabled(section);
+            setState(saved);
+            if (saved != enabled) triggerWallFeedback(true);
+            else if (saved) triggerOnFeedback();
+            else triggerOffFeedback();
+            return true;
+        }
+        // Bypass ToggleListItem::onClick: A must launch, not toggle.
+        return tsl::elm::Element::onClick(keys);
+    }
+
+private:
+    const char* section;
+};
+
+// Use ordinary list items when the loader cannot support glass rendering.
+static tsl::elm::ListItem* createModeItem(const std::string& title, const char* section) {
+    if (modeGlassSupported()) return new ModeGlassItem(title, section);
+    if (std::string_view(section) == "full") return new tsl::elm::ListItem(title);
+    return new tsl::elm::SilentListItem(title);
+}
+
 //Main Menu
 class MainMenu : public tsl::Gui {
 public:
@@ -190,13 +225,17 @@ public:
         auto* list = new tsl::elm::List();
         
         //list->addItem(new tsl::elm::CategoryHeader("Modes " + ult::DIVIDER_SYMBOL + " \uE0E0 Enter " + ult::DIVIDER_SYMBOL + " \uE0E3 Configure"));
-        list->addItem(new tsl::elm::CategoryHeader("Modes " + ult::DIVIDER_SYMBOL + " \uE0E3 Configure"));
+        std::string modesHeader = "Modes " + ult::DIVIDER_SYMBOL + " \uE0E3 Configure";
+        if (modeGlassSupported())
+            modesHeader += " " + ult::DIVIDER_SYMBOL + " \uE0E2 Glass Effect";
+        list->addItem(new tsl::elm::CategoryHeader(modesHeader));
 
-        auto* Full = new tsl::elm::ListItem("Full");
+        auto* Full = createModeItem("Full", "full");
         Full->enableShortHoldKey();
         Full->disableClickAnimation();
         Full->setClickListener([](uint64_t keys) {
             if (keys & KEY_A) {
+                if (modeGlassSupported()) triggerEnterFeedback();
                 lastMode = "full";
                 tsl::swapTo<FullOverlay>();
                 return true;
@@ -236,7 +275,7 @@ public:
             }
         }
         if (fileExist) {
-            auto* Mini = new tsl::elm::SilentListItem("Mini");
+            auto* Mini = createModeItem("Mini", "mini");
             Mini->enableShortHoldKey();
             Mini->disableClickAnimation();
             Mini->setClickListener([](uint64_t keys) {
@@ -258,7 +297,7 @@ public:
             });
             list->addItem(Mini);
 
-            auto* Micro = new tsl::elm::SilentListItem("Micro");
+            auto* Micro = createModeItem("Micro", "micro");
             Micro->enableShortHoldKey();
             Micro->disableClickAnimation();
             Micro->setClickListener([](uint64_t keys) {
@@ -290,7 +329,7 @@ public:
             //});
             //list->addItem(Graphs);
 
-            auto* comFPSGraph = new tsl::elm::SilentListItem("FPS Graph");
+            auto* comFPSGraph = createModeItem("FPS Graph", "fps-graph");
             comFPSGraph->enableShortHoldKey();
             comFPSGraph->disableClickAnimation();
             comFPSGraph->setClickListener([](uint64_t keys) {
@@ -317,7 +356,7 @@ public:
             });
             list->addItem(comFPSGraph);
 
-            auto* comFPSCounter = new tsl::elm::SilentListItem("FPS Counter");
+            auto* comFPSCounter = createModeItem("FPS Counter", "fps-counter");
             comFPSCounter->enableShortHoldKey();
             comFPSCounter->disableClickAnimation();
             comFPSCounter->setClickListener([](uint64_t keys) {
@@ -344,7 +383,7 @@ public:
             });
             list->addItem(comFPSCounter);
 
-            auto* Res = new tsl::elm::SilentListItem("Game Resolutions");
+            auto* Res = createModeItem("Game Resolutions", "game_resolutions");
             Res->enableShortHoldKey();
             Res->disableClickAnimation();
             Res->setClickListener([](uint64_t keys) {
@@ -551,6 +590,13 @@ class MicroMode : public tsl::Overlay {
 public:
 
     virtual void initServices() override {
+        if (ult::limitedMemory) {
+            // The 4 MB status bar never needs the glass worker or its layer.
+            ult::useFrostedGlass = false;
+            ult::useGlassLayer = false;
+        } else {
+            applyModeGlass("micro");
+        }
         //tsl::hlp::requestForeground(false);
         //Initialize services
         tsl::hlp::doWithSmSession([this]{
@@ -652,6 +698,7 @@ public:
     MiniEntryOverlay() {}
 
     virtual void initServices() override {
+        applyModeGlass("mini");
 
         //tsl::hlp::requestForeground(false);
         // Same service‐init as before
@@ -756,6 +803,7 @@ public:
     FPSGraphEntryOverlay() {}
 
     virtual void initServices() override {
+        applyModeGlass("fps-graph");
         tsl::hlp::doWithSmSession([this]{
             focusQueryInit(); // pdm:qry for HOME/in-game focus detection
             apmInitialize();
@@ -854,6 +902,7 @@ public:
     FPSCounterEntryOverlay() {}
 
     virtual void initServices() override {
+        applyModeGlass("fps-counter");
         tsl::hlp::doWithSmSession([this]{
             focusQueryInit(); // pdm:qry for HOME/in-game focus detection
             apmInitialize();
@@ -952,6 +1001,7 @@ public:
     GameResolutionsEntryOverlay() {}
 
     virtual void initServices() override {
+        applyModeGlass("game_resolutions");
         tsl::hlp::doWithSmSession([this]{
             focusQueryInit(); // pdm:qry for HOME/in-game focus detection
             apmInitialize();
@@ -1193,7 +1243,7 @@ static bool setup1080pIfEnabled(const std::string& iniSection,
         if (upper == "FALSE") return false;
     }
     ult::windowedLayerPixelPerfect = true;
-    if (!ult::limitedMemory) {
+    if (!compactPanelFrame) {
         ult::DefaultFramebufferWidth  = (fullWidth  > 0) ? fullWidth  : 832;
         ult::DefaultFramebufferHeight = (fullHeight > 0) ? fullHeight : 1080;
     } else {
@@ -1203,28 +1253,49 @@ static bool setup1080pIfEnabled(const std::string& iniSection,
     return true;
 }
 
+static void configurePanelFramebuffer() {
+    // Restore the native 4 MB layout without reading any glass preferences.
+    if (ult::limitedMemory) {
+        compactPanelFrame = true;
+        tsl::gfx::Renderer::s_fullColorAnySize = false;
+        return;
+    }
+    // Keep the same framebuffer layout and colour pipeline whether the individual
+    // mode's glass is enabled or disabled. Only applyModeGlass() controls that
+    // mode's backdrop, after parseOverlaySettings() and before renderer init.
+    const auto options = ult::getKeyValuePairsFromSection(
+        ult::ULTRAHAND_CONFIG_INI_PATH, ult::ULTRAHAND_PROJECT_NAME);
+    const auto glass = options.find("frosted_glass");
+    const bool globalGlass = modeGlassSupported() &&
+        (glass == options.end() || glass->second != ult::FALSE_STR);
+    compactPanelFrame = ult::limitedMemory ||
+        (globalGlass && ult::currentHeapSize == ult::OverlayHeapSize::Size_6MB);
+    tsl::gfx::Renderer::s_fullColorAnySize = globalGlass && ult::furtherExpandedMemory;
+}
+
+// Micro only draws a narrow bar. On 4 MB use a single 128-row block-linear
+// strip rather than allocating a 360/240-row surface for transparent pixels.
+static void setupMicroFramebuffer() {
+    ult::windowedLayerPixelPerfect = false;
+    const uint32_t compactHeight1080 = ult::limitedMemory ? 128 : 240;
+    if (!setup1080pIfEnabled("micro", 1920, 480, 1920, compactHeight1080)) {
+        ult::DefaultFramebufferWidth = 1280;
+        ult::DefaultFramebufferHeight = ult::limitedMemory ? 128 : (compactPanelFrame ? 360 : 720);
+    }
+}
+
 // Helper function to setup mode framebuffer and filepath
 inline void setupMode(const std::string& modeType = "") {
 
     if (modeType == "micro") {
-        ult::windowedLayerPixelPerfect = false; // reset; setup1080pIfEnabled sets true if eligible
-        if (!setup1080pIfEnabled("micro", 1920, 480, 1920, 240)) {
-            // Non-1080p micro: 1280x720 (non-limited) or 1280x360 (limited)
-            if (!ult::limitedMemory) {
-                ult::DefaultFramebufferWidth  = 1280;
-                ult::DefaultFramebufferHeight = 720;
-            } else {
-                ult::DefaultFramebufferWidth  = 1280;
-                ult::DefaultFramebufferHeight = 360;
-            }
-        }
+        setupMicroFramebuffer();
     } else if (modeType == "mini") {
         ult::windowedLayerPixelPerfect = false; // reset; setup1080pIfEnabled sets true if eligible
         if (!setup1080pIfEnabled("mini")) {
             // Non-1080p mini: only set 1280x720 when not limitedMemory.
             // limitedMemory falls through to the stock 448x720 default —
             // setting 1280x720 on a 4MB heap crashes the overlay loader.
-            if (!ult::limitedMemory) {
+            if (!compactPanelFrame) {
                 ult::DefaultFramebufferWidth = 1280;
                 ult::DefaultFramebufferHeight = 720;
             }
@@ -1232,7 +1303,7 @@ inline void setupMode(const std::string& modeType = "") {
     } else if (modeType == "fps_counter") {
         ult::windowedLayerPixelPerfect = false; // reset; setup1080pIfEnabled sets true if eligible
         if (!setup1080pIfEnabled("fps-counter")) {
-            if (!ult::limitedMemory) {
+            if (!compactPanelFrame) {
                 ult::DefaultFramebufferWidth = 1280;
                 ult::DefaultFramebufferHeight = 720;
             }
@@ -1240,7 +1311,7 @@ inline void setupMode(const std::string& modeType = "") {
     } else if (modeType == "fps_graph") {
         ult::windowedLayerPixelPerfect = false; // reset; setup1080pIfEnabled sets true if eligible
         if (!setup1080pIfEnabled("fps-graph")) {
-            if (!ult::limitedMemory) {
+            if (!compactPanelFrame) {
                 ult::DefaultFramebufferWidth = 1280;
                 ult::DefaultFramebufferHeight = 720;
             }
@@ -1248,13 +1319,13 @@ inline void setupMode(const std::string& modeType = "") {
     } else if (modeType == "game_resolutions") {
         ult::windowedLayerPixelPerfect = false; // reset; setup1080pIfEnabled sets true if eligible
         if (!setup1080pIfEnabled("game_resolutions")) {
-            if (!ult::limitedMemory) {
+            if (!compactPanelFrame) {
                 ult::DefaultFramebufferWidth = 1280;
                 ult::DefaultFramebufferHeight = 720;
             }
         } // else 1080p dims set by setup1080pIfEnabled
     } else {
-        if (!ult::limitedMemory) {
+        if (!compactPanelFrame) {
             ult::DefaultFramebufferWidth = 1280;
             ult::DefaultFramebufferHeight = 720;
         }
@@ -1412,20 +1483,12 @@ int main(int argc, char **argv) {
             else if (strcasecmp(argStr, "-micro") == 0) {
                 FullMode = false;
                 lastMode = "micro";
+                configurePanelFramebuffer();
                 if (!directLaunch) {
                     setupMode(lastMode);
                 } else {
                     skipMain = true;
-                    ult::windowedLayerPixelPerfect = false; // reset before 1080p check
-                    if (!setup1080pIfEnabled("micro", 1920, 480, 1920, 240)) {
-                        if (!ult::limitedMemory) {
-                            ult::DefaultFramebufferWidth  = 1280;
-                            ult::DefaultFramebufferHeight = 720;
-                        } else {
-                            ult::DefaultFramebufferWidth  = 1280;
-                            ult::DefaultFramebufferHeight = 360;
-                        }
-                    }
+                    setupMicroFramebuffer();
                 }
                 return tsl::loop<MicroMode>(argc, argv);
             }
@@ -1433,13 +1496,14 @@ int main(int argc, char **argv) {
             else if (strcasecmp(argStr, "-mini") == 0) {
                 FullMode = false;
                 lastMode = "mini";
+                configurePanelFramebuffer();
                 if (!directLaunch) {
                     setupMode("mini");
                 } else {
                     skipMain = true;
                     ult::windowedLayerPixelPerfect = false; // reset before 1080p check
                     if (!setup1080pIfEnabled("mini")) {
-                        if (!ult::limitedMemory) {
+                        if (!compactPanelFrame) {
                             ult::DefaultFramebufferWidth = 1280;
                             ult::DefaultFramebufferHeight = 720;
                         }
@@ -1451,13 +1515,14 @@ int main(int argc, char **argv) {
             else if (strcasecmp(argStr, "-fps_graph") == 0) {
                 FullMode = false;
                 lastMode = "fps_graph";
+                configurePanelFramebuffer();
                 if (!directLaunch) {
                     setupMode("fps_graph");
                 } else {
                     skipMain = true;
                     ult::windowedLayerPixelPerfect = false; // reset before 1080p check
                     if (!setup1080pIfEnabled("fps-graph")) {
-                        if (!ult::limitedMemory) {
+                        if (!compactPanelFrame) {
                             ult::DefaultFramebufferWidth = 1280;
                             ult::DefaultFramebufferHeight = 720;
                         }
@@ -1469,13 +1534,14 @@ int main(int argc, char **argv) {
             else if (strcasecmp(argStr, "-fps_counter") == 0) {
                 FullMode = false;
                 lastMode = "fps_counter";
+                configurePanelFramebuffer();
                 if (!directLaunch) {
                     setupMode("fps_counter");
                 } else {
                     skipMain = true;
                     ult::windowedLayerPixelPerfect = false; // reset before 1080p check
                     if (!setup1080pIfEnabled("fps-counter")) {
-                        if (!ult::limitedMemory) {
+                        if (!compactPanelFrame) {
                             ult::DefaultFramebufferWidth = 1280;
                             ult::DefaultFramebufferHeight = 720;
                         }
@@ -1487,13 +1553,14 @@ int main(int argc, char **argv) {
             else if (strcasecmp(argStr, "-game_resolutions") == 0) {
                 FullMode = false;
                 lastMode = "game_resolutions";
+                configurePanelFramebuffer();
                 if (!directLaunch) {
                     setupMode("game_resolutions");
                 } else {
                     skipMain = true;
                     ult::windowedLayerPixelPerfect = false; // reset before 1080p check
                     if (!setup1080pIfEnabled("game_resolutions")) {
-                        if (!ult::limitedMemory) {
+                        if (!compactPanelFrame) {
                             ult::DefaultFramebufferWidth = 1280;
                             ult::DefaultFramebufferHeight = 720;
                         }
