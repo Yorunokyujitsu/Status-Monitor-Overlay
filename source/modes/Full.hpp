@@ -72,6 +72,7 @@ private:
     Thread swipePollThread;
 
     bool originalUseRightAlignment = ult::useRightAlignment;
+    bool originalUseFrostedGlass = ult::useFrostedGlass;
     tsl::Color originalBackgroundColor = tsl::defaultBackgroundColor;
 
     // Poll thread: wakes every ~32 ms via leventWait (same pattern as Micro's
@@ -192,6 +193,22 @@ private:
         } while (!leventWait(&fullSwipeExitEvent, POLL_NS));
     }
 
+    static void positionFullLayer(bool right) {
+        // VI uses 1920-wide coordinates; glass captures use the 1280-wide screen.
+        const u32 edge = right ? tsl::cfg::LayerMaxWidth - tsl::cfg::FramebufferWidth : 0;
+        const int maxX = int(tsl::cfg::ScreenWidth) - int(tsl::cfg::LayerWidth);
+        const int x = right ? std::clamp(1248 - int(tsl::gfx::getUnderscanPixels().first), 0, maxX) : 0;
+        ult::useRightAlignment = right;
+        tsl::gfx::Renderer::moveLayerTo(x, edge);
+    }
+
+    void updateGlassRate() const {
+        const bool glass = ult::useFrostedGlass && !ult::limitedMemory &&
+            !ult::glassFallback.load(std::memory_order_acquire);
+        TeslaFPS = glass ? 60 : settings.refreshRate;
+        tsl::gfx::Renderer::s_waitForStrip = glass;
+    }
+
     // Applies a left/right reposition: updates settings, persists to the ini,
     // flips alignment, and moves the VI layer. No-op if already at the
     // requested side. Shared by both the joystick-flip and swipe-flip paths
@@ -200,13 +217,7 @@ private:
         if (wantRight == settings.setPosRight) return;
         settings.setPosRight = wantRight;
         ult::setIniFileValue(configIniPath, "full", "layer_width_align", wantRight ? "right" : "left");
-        ult::useRightAlignment = wantRight;
-        const auto [horizontalUnderscanPixels, verticalUnderscanPixels] = tsl::gfx::getUnderscanPixels();
-        if (wantRight) {
-            tsl::gfx::Renderer::get().setLayerPos(1280-32 - horizontalUnderscanPixels, 0);
-        } else {
-            tsl::gfx::Renderer::get().setLayerPos(0, 0);
-        }
+        positionFullLayer(wantRight);
         // Note: callers are responsible for triggering move feedback.
         // The swipe path already fires it in the poll thread; the joystick
         // path calls triggerMoveFeedback() explicitly after applyPositionFlip.
@@ -216,24 +227,19 @@ public:
     FullOverlay() { 
         disableJumpTo = true;
         GetConfigSettings(&settings);
+        applyModeGlass("full");
         tsl::defaultBackgroundColor = tsl::Color(settings.backgroundColor); // apply Full's bg color to the tesla draw path
         mutexInit(&mutex_BatteryChecker);
         mutexInit(&mutex_Misc);
         tsl::hlp::requestForeground(false);
-        TeslaFPS = settings.refreshRate;
+        monitorSensorRate = settings.refreshRate;
+        updateGlassRate();
         systemtickfrequency_impl /= settings.refreshRate;
         idletick0.store(systemtickfrequency_impl, std::memory_order_relaxed);
         idletick1.store(systemtickfrequency_impl, std::memory_order_relaxed);
         idletick2.store(systemtickfrequency_impl, std::memory_order_relaxed);
         idletick3.store(systemtickfrequency_impl, std::memory_order_relaxed);
-        if (settings.setPosRight) {
-            const auto [horizontalUnderscanPixels, verticalUnderscanPixels] = tsl::gfx::getUnderscanPixels();
-            tsl::gfx::Renderer::get().setLayerPos(1280-32 - horizontalUnderscanPixels, 0);
-            ult::useRightAlignment = true;
-        } else {
-            tsl::gfx::Renderer::get().setLayerPos(0, 0);
-            ult::useRightAlignment = false;
-        }
+        positionFullLayer(settings.setPosRight);
         if (settings.disableScreenshots) {
             tsl::gfx::Renderer::get().removeScreenshotStacks();
         }
@@ -256,7 +262,11 @@ public:
         threadClose(&swipePollThread);
         CloseThreads();
         fixForeground = true;
-        ult::useRightAlignment = originalUseRightAlignment;
+        monitorSensorRate = 0;
+        TeslaFPS = 60;
+        tsl::gfx::Renderer::s_waitForStrip = false;
+        ult::useFrostedGlass = originalUseFrostedGlass;
+        positionFullLayer(originalUseRightAlignment);
         tsl::defaultBackgroundColor = originalBackgroundColor; // restore for non-full modes
         if (settings.disableScreenshots) {
             tsl::gfx::Renderer::get().addScreenshotStacks();
@@ -337,12 +347,12 @@ public:
             ///GPU
             if (R_SUCCEEDED(clkrstCheck) || R_SUCCEEDED(pcvCheck) || R_SUCCEEDED(nvCheck)) {
                 
-                uint32_t height_offset = 306;
+                uint32_t height_offset = 320-8;
                 if (realGPU_Hz && settings.showRealFreqs) {
-                    height_offset = 313;
+                    height_offset = 327-8;
                 }
 
-                renderer->drawString("GPU Usage", false, COMMON_MARGIN, 271, 20, (settings.catColor1));
+                renderer->drawString("GPU Usage", false, COMMON_MARGIN, 285-8, 20, (settings.catColor1));
                 if (R_SUCCEEDED(clkrstCheck) || R_SUCCEEDED(pcvCheck)) {
                     if (settings.showTargetFreqs) { 
                         //static auto targetFreqWidth = renderer->getTextDimensions("Target Frequency: ", false, 15).first;
@@ -377,12 +387,12 @@ public:
             ///RAM
             if (R_SUCCEEDED(clkrstCheck) || R_SUCCEEDED(pcvCheck) || R_SUCCEEDED(Hinted)) {
                 
-                uint32_t height_offset = 397;
+                uint32_t height_offset = 410;
                 if (realRAM_Hz && settings.showRealFreqs) {
                     height_offset += 7;
                 }
 
-                renderer->drawString("RAM Usage", false, COMMON_MARGIN, 362, 20, (settings.catColor1));
+                renderer->drawString("RAM Usage", false, COMMON_MARGIN, 375, 20, (settings.catColor1));
                 if (R_SUCCEEDED(clkrstCheck) || R_SUCCEEDED(pcvCheck)) {
                     if (settings.showTargetFreqs) {
                         //static auto targetFreqWidth = renderer->getTextDimensions("Target Frequency: ", false, 15).first;
@@ -420,14 +430,14 @@ public:
             
             ///Thermal
             if (R_SUCCEEDED(i2cCheck) || R_SUCCEEDED(tcCheck) || R_SUCCEEDED(pwmCheck)) {
-                renderer->drawString("Board", false, 20, 536+2, 20, (settings.catColor1));
+                renderer->drawString("Board", false, 20, 550+2, 20, (settings.catColor1));
                 if (R_SUCCEEDED(i2cCheck)) {
-                    renderer->drawString("Battery Power Flow", false, COMMON_MARGIN, 561+2, 15, (settings.catColor2));
-                    renderer->drawStringWithColoredSections(BatteryDraw_c, false, specialChars, COMMON_MARGIN + valueOffset, 561+2, 15, (settings.textColor), settings.separatorColor);
+                    renderer->drawString("Battery Power Flow", false, COMMON_MARGIN, 575+2, 15, (settings.catColor2));
+                    renderer->drawStringWithColoredSections(BatteryDraw_c, false, specialChars, COMMON_MARGIN + valueOffset, 575+2, 15, (settings.textColor), settings.separatorColor);
                 }
                 if (R_SUCCEEDED(pwmCheck)) {
-                    renderer->drawString("Fan Rotation Level", false, COMMON_MARGIN, 576+2, 15, (settings.catColor2));
-                    renderer->drawString(Rotation_SpeedLevel_c, false, COMMON_MARGIN + valueOffset, 576+2, 15, (settings.textColor));
+                    renderer->drawString("Fan Rotation Level", false, COMMON_MARGIN, 590+2, 15, (settings.catColor2));
+                    renderer->drawString(Rotation_SpeedLevel_c, false, COMMON_MARGIN + valueOffset, 590+2, 15, (settings.textColor));
                 }
                 if (R_SUCCEEDED(i2cCheck) || R_SUCCEEDED(tcCheck)) {
                     // Pre-measure label widths for column alignment
@@ -451,7 +461,7 @@ public:
                     const uint32_t total_w = col1_lbl + val_w + col_gap
                                            + col2_lbl + val_w + col_gap
                                            + col3_lbl + val_w;
-                    const uint32_t start_x = (448 - total_w) / 2;
+                    const uint32_t start_x = (448 - total_w) / 2 + 50;
 
                     const uint32_t col1_x = start_x;
                     const uint32_t col2_x = col1_x + col1_lbl + val_w + col_gap;
@@ -459,7 +469,7 @@ public:
 
                     // Temperatures label moves up with the Board section;
                     // grid rows are hardcoded so they stay fixed in place
-                    const uint32_t temp_label_y = 591 + 2;
+                    const uint32_t temp_label_y = 615 + 2;
                     const uint32_t row1_y = 620-2-1;  // fixed: CPU / GPU / MEM
                     const uint32_t row2_y = 635-2+1;  // fixed: SOC / PCB / Skin
 
@@ -559,6 +569,7 @@ public:
     }
 
     virtual void update() override {
+        updateGlassRate();
         // While Plus-hold focus mode is active, swap to the focus background
         // color so the user gets immediate visual feedback even though data
         // formatting below is still throttled to sampleRate. This runs every
@@ -803,7 +814,7 @@ public:
                 old_res[1] = std::make_pair(m_resolutionOutput[1].width, m_resolutionOutput[1].height);
             }
             if (settings.showRDSD == true && GameRunning && NxFps) {
-                if ((NxFps -> readSpeedPerSecond) != 0.f) snprintf(readSpeed_c, sizeof(readSpeed_c), "%.2f MiB/s", (NxFps -> readSpeedPerSecond) / 1048576.f);
+                if ((NxFps -> readSpeedPerSecond) != 0.f) snprintf(readSpeed_c, sizeof(readSpeed_c), localizedPrintfFormat("%.2f MiB/s").c_str(), (NxFps -> readSpeedPerSecond) / 1048576.f);
                 else snprintf(readSpeed_c, sizeof(readSpeed_c), "n/d");
             }
         }

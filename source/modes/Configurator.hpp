@@ -485,10 +485,11 @@ private:
     std::string modeName;
     std::string colorKey;
     std::string title;
+    std::string defaultColor;
 
 public:
-    AlphaSelector(const std::string& mode, const std::string& key, const std::string& displayTitle)
-        : modeName(mode), colorKey(key), title(displayTitle) {}
+    AlphaSelector(const std::string& mode, const std::string& key, const std::string& displayTitle, const std::string& def)
+        : modeName(mode), colorKey(key), title(displayTitle), defaultColor(def) {}
 
     ~AlphaSelector() { lastSelectedListItem = nullptr; }
 
@@ -498,7 +499,7 @@ public:
 
         const std::string section = modeToSection(modeName);
         std::string currentColor = ult::parseValueFromIniSection(configIniPath, section, colorKey);
-        if (currentColor.empty()) currentColor = "#000A";
+        if (currentColor.empty()) currentColor = defaultColor;
         const std::string currentAlpha = extractAlphaFromColor(currentColor);
 
         static const std::pair<std::string, char> alphaOptions[16] = {
@@ -516,7 +517,7 @@ public:
             alphaItem->setClickListener([this, alphaItem, option, section](uint64_t keys) {
                 if (keys & KEY_A) {
                     std::string color = ult::parseValueFromIniSection(configIniPath, section, colorKey);
-                    if (color.empty()) color = "#000A";
+                    if (color.empty()) color = defaultColor;
                     ult::setIniFileValue(configIniPath, section, colorKey, setAlphaInColor(color, option.second));
                     selectItem(lastSelectedListItem, alphaItem, ult::CHECKMARK_SYMBOL);
                     return true;
@@ -564,6 +565,7 @@ static const std::vector<DTCFormatCategory> dtcFormatCategories = {
         {"Time 12h(s)", "%l:%M:%S %p"}
     }},
     {"Date", {
+        {"Date Default",   "%A, %Y-%m-%d"},
         {"Date US Dash",   "%m-%d-%Y"},
         {"Date US Slash",  "%m/%d/%Y"},
         {"Date EU Dash",   "%d-%m-%Y"},
@@ -572,6 +574,7 @@ static const std::vector<DTCFormatCategory> dtcFormatCategories = {
         {"Date ISO Slash", "%Y/%m/%d"},
         {"Date Short US",  "%m/%d/%y"},
         {"Date Short EU",  "%d/%m/%y"},
+        {"Date Short ISO", "%y/%m/%d"},
         {"Date Compact",   "%Y%m%d"}
     }},
     {"Day & Month", {
@@ -612,12 +615,12 @@ public:
         const std::string section = modeToSection(modeName);
         const std::string iniKey  = (slot == 2) ? "dtc_format_2" : "dtc_format_1";
         const std::string title   = (slot == 2) ? "DTC Format 2" : "DTC Format 1";
-        //const bool isMiniMode     = (modeName == "Mini");
+        const bool isMiniMode     = (modeName == "Mini");
 
         std::string currentValue = ult::parseValueFromIniSection(configIniPath, section, iniKey);
         if (currentValue.empty()) {
-            if (slot == 1) currentValue = std::string("%a, %b %d");
-            else           currentValue = std::string("%H:%M:%S");
+            if (slot == 1) currentValue = isMiniMode ? std::string("%A, %Y-%m-%d") : std::string("%l:%M %p");
+            else           currentValue = isMiniMode ? std::string("%l:%M %p") : std::string("⋯");
         }
 
         if (slot == 2) {
@@ -642,7 +645,7 @@ public:
             for (const auto& entry : cat.entries) {
                 auto* formatItem = new tsl::elm::MiniListItem(entry.label);
                 formatItem->setRadioSelector();
-                if (entry.fmt == currentValue)
+                if (entry.fmt == currentValue || localizeSubtitle(entry.fmt) == currentValue)
                     selectItem(lastSelectedListItem, formatItem, ult::CHECKMARK_SYMBOL);
                 const std::string capturedFmt = entry.fmt;
                 const std::string capturedKey = iniKey;
@@ -707,11 +710,11 @@ public:
 
         if (flags.isFPSGraph) {
             list->addItem(new tsl::elm::CategoryHeader("Global"));
-            addToggle(list, "1080p Docked",   "use_1080p_docked",   true);
+            addToggle(list, localizedContextLabel("1080p Docked", "Toggles"), "use_1080p_docked", true);
             addToggle(list, "Disable Screenshots", "disable_screenshots", false);
             addToggle(list, "Info",                "show_info",           true);
             addToggle(list, "Dynamic Temps", "use_dynamic_colors",  true);
-            addToggle(list, "Integer FPS",         "integer_fps",         true);
+            addToggle(list, "Integer FPS",         "integer_fps",         false);
             addToggle(list, "Border",         "use_border",       true);
             addToggle(list, "Dynamic Border", "dynamic_border",   true);
             addToggle(list, "CW Border Flow", "cw_border_flow",   true);
@@ -724,17 +727,17 @@ public:
             addToggle(list, "Real Frequencies",    "show_real_freqs",     true);
             addToggle(list, "Target Frequencies",  "show_target_freqs",   true);
             addToggle(list, "Frequency Deltas",    "show_deltas",         true);
-            addToggle(list, "FPS",                 "show_fps",            true);
-            addToggle(list, "RES",                 "show_res",            true);
+            addToggle(list, localizedContextLabel("FPS", "Toggles"), "show_fps", true);
+            addToggle(list, localizedContextLabel("RES", "Toggles"), "show_res", true);
             addToggle(list, "Read Speed",          "show_read_speed",     true);
             addToggle(list, "Dynamic Temps", "use_dynamic_colors",  true);
 
-            list->addItem(new tsl::elm::CategoryHeader("RES"));
+            list->addItem(new tsl::elm::CategoryHeader(localizedContextLabel("RES", "Category")));
             addToggle(list, "Prioritize Max 16:9", "prioritize_max_16_9", false);
 
         } else if (flags.isMini || flags.isMicro) {
             list->addItem(new tsl::elm::CategoryHeader("Global"));
-            addToggle(list, "1080p Docked",   "use_1080p_docked",   true);
+            addToggle(list, localizedContextLabel("1080p Docked", "Toggles"), "use_1080p_docked", true);
             addToggle(list, "Disable Screenshots", "disable_screenshots", false);
 
             if (flags.isMini)
@@ -750,43 +753,43 @@ public:
             }
 
             list->addItem(new tsl::elm::CategoryHeader("CPU"));
-            addToggle(list, "Full CPU",              "show_full_cpu",              true);
-            addToggle(list, "Full CPU Max Core 0-2", "show_full_cpu_max_core_012", flags.isMini);
-            addToggle(list, "Stacked Full CPU",      "show_stacked_full_cpu",      true);
-            addToggle(list, "CPU Temp",              "show_cpu_temp",              flags.isMicro);
-            addToggle(list, "Stacked CPU Temp",      "show_stacked_cpu_temp",      true);
-            addToggle(list, "Voltage At End",        "voltage_at_end_cpu",         flags.isMicro);
+            addToggle(list, "Full CPU",              "show_full_cpu",              false);
+            addToggle(list, "Full CPU Max Core 0-2", "show_full_cpu_max_core_012", false);
+            addToggle(list, "Stacked Full CPU",      "show_stacked_full_cpu",      false);
+            addToggle(list, "CPU Temp",              "show_cpu_temp",              flags.isMini ? true : false);
+            addToggle(list, "Stacked CPU Temp",      "show_stacked_cpu_temp",      false);
+            addToggle(list, "Voltage At End",        "voltage_at_end_cpu",         true);
 
             list->addItem(new tsl::elm::CategoryHeader("GPU"));
-            addToggle(list, "GPU Temp",         "show_gpu_temp",         flags.isMicro);
-            addToggle(list, "Stacked GPU Temp", "show_stacked_gpu_temp", true);
+            addToggle(list, "GPU Temp",         "show_gpu_temp",         flags.isMini ? true : false);
+            addToggle(list, "Stacked GPU Temp", "show_stacked_gpu_temp", false);
             addToggle(list, "Voltage At End",   "voltage_at_end_gpu",    true);
 
             list->addItem(new tsl::elm::CategoryHeader("RAM"));
-            addToggle(list, "RAM Bandwidth",         "show_ram_bandwidth",               true);
-            addToggle(list, "Stacked RAM Bandwidth", "show_stacked_ram_bandwidth",       true);
+            addToggle(list, "RAM Bandwidth",         "show_ram_bandwidth",               false);
+            addToggle(list, "Stacked RAM Bandwidth", "show_stacked_ram_bandwidth",       false);
             addToggle(list, "RAM Load CPU/GPU", "show_RAM_load_CPU_GPU",                 false);
-            addToggle(list, "Stacked RAM Load CPU/GPU", "show_stacked_ram_load_cpu_gpu", true);
+            addToggle(list, "Stacked RAM Load CPU/GPU", "show_stacked_ram_load_cpu_gpu", false);
 
             if (isMariko)
                 addToggle(list, "VDD2", "show_vdd2", true);
 
-            addToggle(list, "VDDQ", "show_vddq", flags.isMini);
+            addToggle(list, "VDDQ", "show_vddq", true);
 
             if (isMariko)
-                addToggle(list, "Stacked VDD2/VDDQ", "show_stacked_vddq", true);
+                addToggle(list, "Stacked VDD2/VDDQ", "show_stacked_vddq", false);
 
-            addToggle(list, "RAM Temp",         "show_ram_temp",         flags.isMicro);
-            addToggle(list, "Stacked RAM Temp", "show_stacked_ram_temp", true);
-            addToggle(list, "Voltage At End",   "voltage_at_end_ram",    flags.isMicro);
+            addToggle(list, "RAM Temp",         "show_ram_temp",         flags.isMini ? true : false);
+            addToggle(list, "Stacked RAM Temp", "show_stacked_ram_temp", false);
+            addToggle(list, "Voltage At End",   "voltage_at_end_ram",    true);
 
-            list->addItem(new tsl::elm::CategoryHeader("TMP"));
+            list->addItem(new tsl::elm::CategoryHeader(localizedContextLabel("TMP", "Category")));
             {
                 // Mutual-exclusivity pair
                 auto* compTemps   = new tsl::elm::MiniToggleListItem("CPU/GPU/RAM Temps",
-                    readBool(section, "show_component_temps", true));
+                    readBool(section, "show_component_temps", flags.isMini ? false : true));
                 auto* socPcbTemps = new tsl::elm::MiniToggleListItem("SOC/PCB/Skin Temps",
-                    readBool(section, "show_soc_pcb_skin_temps", true));
+                    readBool(section, "show_soc_pcb_skin_temps", flags.isMini ? true : false));
 
                 compTemps->setStateChangedListener([this, compTemps, socPcbTemps](bool state) {
                     if (!state && !socPcbTemps->getState()) {
@@ -810,34 +813,34 @@ public:
                 list->addItem(socPcbTemps);
 
                 if (flags.isMicro)
-                    addToggle(list, "Stacked Temps", "show_stacked_temps", true);
+                    addToggle(list, "Stacked Temps", "show_stacked_temps", false);
             }
 
             addToggle(list, "SOC Voltage",     "show_soc_voltage",     true);
-            addToggle(list, "Stacked Fan/SOC", "show_stacked_fan_soc", true);
+            addToggle(list, "Stacked Fan/SOC", "show_stacked_fan_soc", false);
             addToggle(list, "Voltage At End",  "voltage_at_end_tmp",   true);
 
-            list->addItem(new tsl::elm::CategoryHeader("RES"));
+            list->addItem(new tsl::elm::CategoryHeader(localizedContextLabel("RES", "Category")));
             addToggle(list, "Full Resolution", "show_full_res", true);
-            addToggle(list, "Primary Only",    "show_primary_res", flags.isMicro);
+            addToggle(list, "Primary Only",    "show_primary_res", false);
             addToggle(list, "Prioritize Max 16:9", "prioritize_max_16_9", false);
 
             list->addItem(new tsl::elm::CategoryHeader("FPS"));
-            addToggle(list, "Integer FPS", "integer_fps", true);
+            addToggle(list, "Integer FPS", "integer_fps", flags.isMini ? false : true);
             addToggle(list, "Use FPS Graph", "use_fps_graph", false);
 
-            list->addItem(new tsl::elm::CategoryHeader("BAT"));
-            addToggle(list, "Invert Battery Display", "invert_battery_display", true);
-            addToggle(list, "Stacked", "show_stacked_bat", flags.isMicro);
+            list->addItem(new tsl::elm::CategoryHeader(localizedContextLabel("BAT", "Category")));
+            addToggle(list, "Invert Battery Display", "invert_battery_display", flags.isMini ? true : false);
+            addToggle(list, "Stacked", "show_stacked_bat", false);
 
-            list->addItem(new tsl::elm::CategoryHeader("DTC"));
+            list->addItem(new tsl::elm::CategoryHeader(localizedContextLabel("DTC", "Category")));
             addToggle(list, "Stop Watch",     "show_stopwatch",   true);
-            addToggle(list, "Use DTC Symbol", "use_dtc_symbol",   true);
-            addToggle(list, "Stacked",        "show_stacked_dtc", flags.isMicro);
+            addToggle(list, "Use DTC Symbol", "use_dtc_symbol",   flags.isMini ? false : true);
+            addToggle(list, "Stacked",        "show_stacked_dtc", false);
 
         } else if (flags.isGameRes) {
             list->addItem(new tsl::elm::CategoryHeader("Global"));
-            addToggle(list, "1080p Docked",   "use_1080p_docked",   true);
+            addToggle(list, localizedContextLabel("1080p Docked", "Toggles"),   "use_1080p_docked",   true);
             addToggle(list, "Disable Screenshots", "disable_screenshots", false);
             addToggle(list, "Prioritize Max 16:9", "prioritize_max_16_9", false);
             addToggle(list, "Border",         "use_border",      true);
@@ -846,7 +849,7 @@ public:
 
         } else if (flags.isFPSCounter) {
             list->addItem(new tsl::elm::CategoryHeader("Global"));
-            addToggle(list, "1080p Docked",   "use_1080p_docked",   true);
+            addToggle(list, localizedContextLabel("1080p Docked", "Toggles"), "use_1080p_docked", true);
             addToggle(list, "Disable Screenshots", "disable_screenshots", false);
             addToggle(list, "Integer FPS",         "integer_fps",         true);
             addToggle(list, "Border",         "use_border",      true);
@@ -1240,10 +1243,10 @@ public:
 
 // Returns the per-mode default border thickness in tenths of a space (sp),
 // used as the fallback when the ini key is absent.
-// Mini: 8 (0.8 sp); FPS Counter / FPS Graph / Game Resolutions: 6 (0.6 sp)
+// Mini / FPS Counter / FPS Graph / Game Resolutions: 6 (0.6 sp)
 inline int defaultBorderThickness(const std::string& mode) {
     // Must match the per-mode defaults in Utils.hpp GetConfigSettings().
-    if (mode == "Mini") return 8; // 0.8 sp
+    if (mode == "Mini") return 6; // 0.6 sp
     return 6;                     // 0.6 sp: FPS Counter, FPS Graph, Game Resolutions
 }
 
@@ -1808,9 +1811,9 @@ public:
         // Default sizes per type; 1080p defaults are ~1.5× the 720p docked defaults.
         int defaultSize;
         if (fontType == "docked_1080p")
-            defaultSize = flags.isFPSCounter ? 68 : 21;
+            defaultSize = flags.isFPSCounter ? 40 : 18;
         else
-            defaultSize = flags.isFPSCounter ? 40 : 15;
+            defaultSize = flags.isFPSCounter ? 20 : 13;
 
         const int currentSize = currentValue.empty() ? defaultSize : atoi(currentValue.c_str());
 
@@ -1846,7 +1849,10 @@ public:
                              HidAnalogStickState joyStickPosLeft, HidAnalogStickState joyStickPosRight) override {
         if (keysDown & KEY_B) {
             triggerExitFeedback();
-            jumpItemName = title; jumpItemValue = ""; jumpItemExactMatch = false;
+            jumpItemName = (fontType == "handheld") ? "Handheld" :
+                           (fontType == "docked") ? "Docked" : "1080p Docked";
+            jumpItemValue = "";
+            jumpItemExactMatch = true;
             tsl::swapTo<FontSizeConfig>(SwapDepth(2), modeName);
             return true;
         }
@@ -1870,8 +1876,8 @@ public:
         list->addItem(new tsl::elm::CategoryHeader("Font Sizes"));
 
         const std::string section = modeToSection(modeName);
-        const int defaultSize      = flags.isFPSCounter ? 40 : 15;
-        const int default1080pSize = flags.isFPSCounter ? 68 : 21;
+        const int defaultSize      = flags.isFPSCounter ? 20 : 13;
+        const int default1080pSize = flags.isFPSCounter ? 40 : 18;
 
         auto makeItem = [&](const std::string& label, const std::string& key,
                             const std::string& type, int defSz) {
@@ -2063,9 +2069,9 @@ private:
 
         auto* alphaItem = new tsl::elm::ListItem(alphaLabel);
         alphaItem->setValue(getAlphaPercentage(currentColor));
-        alphaItem->setClickListener([this, key, alphaLabel](uint64_t keys) {
+        alphaItem->setClickListener([this, key, alphaLabel, def](uint64_t keys) {
             if (keys & KEY_A) {
-                tsl::changeTo<AlphaSelector>(modeName, key, alphaLabel);
+                tsl::changeTo<AlphaSelector>(modeName, key, alphaLabel, def);
                 return true;
             }
             return false;
@@ -2074,16 +2080,16 @@ private:
     }
 
     // The six Switch 2 frame-border wheel anchor colours (shared by every overlay
-    // that carries the configurable border). Defaults: Navy, Burgundy, Royal Blue,
-    // Crimson, Deep Purple, Amethyst (palette values, full opacity) — must match
+    // that carries the configurable border). Defaults use the Switch 2 widget
+    // border palette (full opacity) — must match
     // initBorderDefaults() in Utils.hpp.
     void addBorderWheelColors(tsl::elm::List* list) {
-        addColorItem(list, "Border Wheel 1",      "border_wheel_color_1",      "#008F");
-        addColorItem(list, "Border Wheel 2",      "border_wheel_color_2",      "#802F");
-        addColorItem(list, "Border Wheel 3",      "border_wheel_color_3",      "#06FF");
-        addColorItem(list, "Border Wheel 3 Deep", "border_wheel_color_3_deep", "#B22F");
-        addColorItem(list, "Border Wheel 4",      "border_wheel_color_4",      "#404F");
-        addColorItem(list, "Border Wheel 4 Deep", "border_wheel_color_4_deep", "#93CF");
+        addColorItem(list, "Border Wheel 1",      "border_wheel_color_1",      "#06FF");
+        addColorItem(list, "Border Wheel 2",      "border_wheel_color_2",      "#87FF");
+        addColorItem(list, "Border Wheel 3",      "border_wheel_color_3",      "#EFFF");
+        addColorItem(list, "Border Wheel 3 Deep", "border_wheel_color_3_deep", "#AEFF");
+        addColorItem(list, "Border Wheel 4",      "border_wheel_color_4",      "#FDDF");
+        addColorItem(list, "Border Wheel 4 Deep", "border_wheel_color_4_deep", "#FBBF");
     }
 
 public:
@@ -2097,7 +2103,7 @@ public:
         if (flags.isMini || flags.isMicro || flags.isFPSCounter || flags.isFPSGraph || flags.isGameRes || flags.isFull)
             addColorWithAlpha(list, "Focus Color",  "focus_background_color", "#000F", "Focus Alpha");
 
-        addColorItem(list, "Text Color", "text_color", "#FFFF");
+        addColorItem(list, "Text Color", "text_color", flags.isFPSCounter ? "#2DFF" : "#FFFF");
 
         if (flags.isFPSGraph) {
             addColorItem(list, "Category Color", "cat_color", "#2DFF");
@@ -2106,10 +2112,10 @@ public:
                 const char* name; const char* key; const char* def; bool hasAlpha;
             };
             static const FPSGraphColorSetting fpsGraphColors[] = {
-                {"FPS Counter",  "fps_counter_color",  "#2DFF", false},
+                {"FPS Counter",  "fps_counter_color",  "#EEEF", false},
                 {"Graph",        "plot_background_color", "#0007", true},
                 {"Border",       "border_color",        "#04AF", false},
-                {"Dashed Line",  "dashed_line_color",   "#0AAF", true},
+                {"Dashed Line",  "dashed_line_color",   "#CCCF", true},
                 {"Max FPS Text", "max_fps_text_color",  "#FFFF", false},
                 {"Min FPS Text", "min_fps_text_color",  "#FFFF", false},
                 {"Main Line",    "main_line_color",     "#0F0F", false},
@@ -2129,8 +2135,8 @@ public:
             addBorderWheelColors(list);
 
         } else if (flags.isFull) {
-            addColorItem(list, "Category Color 1", "cat_color_1",    "#8FFF");
-            addColorItem(list, "Category Color 2", "cat_color_2",    "#2DFF");
+            addColorItem(list, "Category Color 1", "cat_color_1",    "#2DFF");
+            addColorItem(list, "Category Color 2", "cat_color_2",    "#8CFF");
             addColorItem(list, "Separator Color",  "separator_color","#2DFF");
 
         } else if (flags.isMini || flags.isMicro) {
@@ -2204,7 +2210,7 @@ public:
         std::string orderValue = ult::parseValueFromIniSection(configIniPath, section, "element_order");
 
         if (showValue.empty())
-            showValue = isMiniMode ? "DTC+BAT+CPU+GPU+RAM+TMP+RES+FPS" : "FPS+CPU+GPU+RAM+TMP+BAT+DTC";
+            showValue = isMiniMode ? "DTC+BAT+CPU+GPU+RAM+MEM+TMP+FPS+RES" : "FPS+CPU+GPU+RAM+TMP+DTC+BAT";
         convertToUpper(showValue);
 
         enabledElements.clear();
@@ -2217,8 +2223,8 @@ public:
 
         // Element order arrays: order matches the ini element_order defaults so the
         // fallback (no element_order key) produces the same sequence as the ini.
-        static constexpr std::string_view miniElements[]  = {"DTC","BAT","CPU","GPU","RAM","MEM","SOC","TMP","READ","RES","FPS"};
-        static constexpr std::string_view microElements[] = {"FPS","RES","CPU","GPU","RAM","READ","SOC","TMP","BAT","DTC"};
+        static constexpr std::string_view miniElements[]  = {"DTC","BAT","CPU","GPU","RAM","MEM","READ","SOC","TMP","FPS","RES"};
+        static constexpr std::string_view microElements[] = {"FPS","CPU","GPU","RAM","READ","SOC","TMP","RES","BAT","DTC"};
         const auto* allElements    = isMiniMode ? miniElements : microElements;
         const size_t allElementsSize = isMiniMode ? std::size(miniElements) : std::size(microElements);
 
@@ -2465,7 +2471,7 @@ private:
     std::string getDTCFormatName(const std::string& formatStr) const {
         if (formatStr == ult::OPTION_SYMBOL) return ult::OPTION_SYMBOL;
         for (const auto& format : getDTCFormatsFlat())
-            if (format.second == formatStr) return format.first;
+            if (format.second == formatStr || localizeSubtitle(format.second) == formatStr) return format.first;
         return formatStr;
     }
 
@@ -2484,8 +2490,8 @@ private:
                 else
                     value = (slot == 1) ? legacy : ult::OPTION_SYMBOL;
             } else {
-                if (slot == 1) value = std::string("%a, %b %d");
-                else           value = std::string("%l:%M:%S %p");
+                if (slot == 1) value = flags.isMini ? std::string("%A, %Y-%m-%d") : std::string("%l:%M %p");
+                else           value = flags.isMini ? std::string("%l:%M %p") : std::string("⋯");
             }
         }
         return getDTCFormatName(value);

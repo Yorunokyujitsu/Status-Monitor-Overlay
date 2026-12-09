@@ -54,7 +54,7 @@ private:
             const int layerViX   = std::max(0, std::min(contentViX - (int)framePadding, maxLayerX));
             _frameOffsetX1080    = contentViX - layerViX;
 
-            if (!ult::limitedMemory) {
+            if (!compactPanelFrame) {
                 // Full 1080p: 832x1080 layer pinned at Y=0 — always top+bottom anchored.
                 tsl::gfx::Renderer::get().setLayerPos(layerViX, 0);
                 return;
@@ -78,7 +78,7 @@ private:
             tsl::gfx::Renderer::get().setLayerPos(layerViX, layerViY);
             return;
         }
-        if (!ult::limitedMemory) return;
+        if (!compactPanelFrame) return;
         const int pos = std::max(std::min(
             (int)(frameOffsetX * 1.5f + 0.5f) - tsl::impl::currentUnderscanPixels.first,
             1280 - 32 - tsl::impl::currentUnderscanPixels.first), 0);
@@ -95,7 +95,7 @@ public:
         // ult::windowedLayerPixelPerfect is set by main() via setup1080pIfEnabled
         // before tsl::loop<> is called.
         const bool is1080p        = ult::windowedLayerPixelPerfect;
-        const bool isLimited1080p = is1080p && ult::limitedMemory;
+        const bool isLimited1080p = is1080p && compactPanelFrame;
         displayScale = is1080p ? 1.5f : 1.0f;
         screenWidth  = is1080p ?  832 : 1280;
         screenHeight = isLimited1080p ? 554 : (is1080p ? 1080 : 720);
@@ -118,7 +118,8 @@ public:
         }
         deactivateOriginalFooter = true;
         FullMode = false;
-        TeslaFPS = settings.refreshRate;
+        monitorSensorRate = settings.refreshRate;
+        updateGlassRate();
         StartFPSCounterThread();
 
         // Start touch polling thread for instant response at low FPS
@@ -268,7 +269,7 @@ public:
                     }
                 }
 
-                if (ult::limitedMemory) {
+                if (compactPanelFrame) {
                     static auto lastUnderscanPixels = std::make_pair(0, 0);
 
                     if (lastUnderscanPixels != tsl::impl::currentUnderscanPixels) {
@@ -293,6 +294,7 @@ public:
         threadClose(&touchPollThread);
 
         EndFPSCounterThread();
+        monitorSensorRate = 0;
         TeslaFPS = 60;
         if (settings.disableScreenshots) {
             tsl::gfx::Renderer::get().addScreenshotStacks();
@@ -302,7 +304,7 @@ public:
         fixForeground = true;
         FullMode = true;
 
-        if (ult::limitedMemory)
+        if (compactPanelFrame)
             ult::layerEdge = (ult::useRightAlignment && ult::correctFrameSize) ? (1280 - 448) : 0;
     }
 
@@ -356,7 +358,7 @@ public:
                     (int)((maxLayerX1080 + std::max(0, maxBufX1080)) / 1.5f));
                 frameOffsetX = std::max(minFrameX, std::min(maxFrameX, frameOffsetX));
 
-                if (!ult::limitedMemory) {
+                if (!compactPanelFrame) {
                     // Full 1080p: Y runs 0..1080 in framebuffer space.
                     const int minFrameY = (int)framePadding;
                     const int maxFrameY = screenHeight - (int)framePadding - total_height;
@@ -378,7 +380,7 @@ public:
                 //   final_base = base(0) + _frameOffsetX + clippingOffset.
                 _frameOffsetX = std::max((int)framePadding,
                     std::min(_frameOffsetX1080, screenWidth - total_width - (int)framePadding));
-                if (!ult::limitedMemory) {
+                if (!compactPanelFrame) {
                     clippingOffsetY = 0; // frameOffsetY is 1:1 with the framebuffer
                 } else {
                     const int bufY = std::max((int)framePadding,
@@ -386,7 +388,7 @@ public:
                     clippingOffsetY = bufY - frameOffsetY;
                 }
             // In limited memory mode, correct frameOffsetX first, then calculate _frameOffsetX
-            } else if (ult::limitedMemory) {
+            } else if (compactPanelFrame) {
                 // Calculate valid range for frameOffsetX (in full 1280px coordinate space)
                 const int minFrameX = framePadding - base_x;
                 const int maxFrameX = screenWidth - framePadding - total_width - base_x;
@@ -447,11 +449,12 @@ public:
             // Corner radius in sp (tenths of a space) -> px. _crSpace is already
             // computed above (reused from the borderThicknessPx calculation).
             const int cornerRadius = (int)(_crSpace * (float)settings.cornerRadiusSp / 10.0f + 0.5f);
+            drawRoundedPanel(renderer, final_base_x + borderOffset, final_base_y + borderOffset, total_width - (2*borderOffset), total_height - (2*borderOffset), cornerRadius, aWithOpacity(bgColor));
+
             // Game detected
             if (gameStart && NxFps && NxFps->API >= 1 && (Resolutions_c[0] != '\0' && Resolutions2_c[0] != '\0')) {
                 lastGameSeenTick = curTick;
                 waitingForGame = true; // reset waiting state so next missing cycle shows "Checking..."
-                renderer->drawRoundedRectSingleThreaded(final_base_x + borderOffset, final_base_y + borderOffset, total_width - (2*borderOffset), total_height - (2*borderOffset), cornerRadius, aWithOpacity(bgColor));
         
                 int xOffset = sc(10);
                 int yOffset = sc(10) + bExpand; // shift down by bExpand to stay clear of expanded top border
@@ -462,7 +465,6 @@ public:
             }
             // Game not detected
             else {
-                renderer->drawRoundedRectSingleThreaded(final_base_x + borderOffset, final_base_y + borderOffset, total_width - (2*borderOffset), total_height - (2*borderOffset), cornerRadius, aWithOpacity(bgColor));
         
                 // Check elapsed time since last game detection
                 u64 elapsed_ns = armTicksToNs(curTick - lastGameSeenTick);
@@ -499,7 +501,16 @@ public:
         return rootFrame;
     }
 
+    void updateGlassRate() const {
+        const tsl::Color background = isDragging ? settings.focusBackgroundColor : settings.backgroundColor;
+        const bool glass = background.a && ult::useFrostedGlass && !ult::disableTransparency &&
+            !ult::limitedMemory && !ult::glassFallback.load(std::memory_order_acquire) &&
+            (ult::currentHeapSize != ult::OverlayHeapSize::Size_6MB || compactPanelFrame);
+        TeslaFPS = glass ? 60 : settings.refreshRate;
+    }
+
     virtual void update() override {
+        updateGlassRate();
         apmGetPerformanceMode(&performanceMode);
 
         // ── Dock-state-change auto-relaunch (mirrors FPS Counter / Mini) ──
@@ -686,7 +697,7 @@ public:
             const int maxBufX1080   = screenWidth - overlayWidth - (int)framePadding;
             minX = (int)(framePadding * 2 + 2) / 3;
             maxX = std::max(minX, (int)((maxLayerX1080 + std::max(0, maxBufX1080)) / 1.5f));
-            if (ult::limitedMemory) {
+            if (compactPanelFrame) {
                 // Limited 1080p: Y in 720-logical space.
                 const int maxLayerY1080 = (int)tsl::cfg::ScreenHeight - (int)tsl::cfg::LayerHeight;
                 const int maxBufY1080   = screenHeight - (int)framePadding - overlayHeight;
@@ -707,7 +718,7 @@ public:
         // Y-movement rate normalisation (mirrors FPS Counter / Mini). Full 1080p is 1:1
         // with VI (1 frameOffsetY unit = 1 display px) while every other mode moves
         // 1.5 display px per unit, so scale Y by 1.5 in full 1080p only.
-        const float yMovementScale = (ult::windowedLayerPixelPerfect && !ult::limitedMemory) ? 1.5f : 1.0f;
+        const float yMovementScale = (ult::windowedLayerPixelPerfect && !compactPanelFrame) ? 1.5f : 1.0f;
 
         const bool plusDragReady = buttonState.plusDragActive.load(std::memory_order_acquire);
 

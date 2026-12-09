@@ -38,6 +38,25 @@ extern "C"
 static bool fixHiding = false;
 static bool fixForeground = false;
 
+// Chosen before the renderer allocates the layer. A 6 MB heap with glass
+// uses the small framebuffer but still has access to the glass worker.
+static bool compactPanelFrame = false;
+
+static bool drawPanelGlass(tsl::gfx::Renderer* renderer, s32 x, s32 y, s32 w, s32 h,
+                           s32 radius, tsl::Color color) {
+    // Preserve transparent backgrounds and the existing opaque screenshot path.
+    if (ult::limitedMemory || !color.a || ult::disableTransparency ||
+        (ult::currentHeapSize == ult::OverlayHeapSize::Size_6MB && !compactPanelFrame))
+        return false;
+    return renderer->drawGlassPanel(x, y, w, h, radius, color);
+}
+
+static void drawRoundedPanel(tsl::gfx::Renderer* renderer, s32 x, s32 y, s32 w, s32 h,
+                             s32 radius, tsl::Color color) {
+    if (!drawPanelGlass(renderer, x, y, w, h, radius, color))
+        renderer->drawRoundedRectSingleThreaded(x, y, w, h, radius, color);
+}
+
 //Common
 bool isMariko = false;
 Thread t0;
@@ -57,11 +76,30 @@ PwmChannelSession g_ICon;
 const std::string folderpath = "sdmc:/switch/.overlays/";
 
 // Use const string_view for paths to avoid string copying
-constexpr const char* directoryPath = "sdmc:/config/status-monitor/";
-constexpr const char* configIniPath = "sdmc:/config/status-monitor/config.ini";
+constexpr const char* directoryPath = "sdmc:/config/Status-Monitor/";
+constexpr const char* configIniPath = "sdmc:/config/Status-Monitor/config.ini";
 constexpr const char* ultrahandConfigIniPath = "sdmc:/config/ultrahand/config.ini";
 constexpr const char* teslaConfigIniPath = "sdmc:/config/tesla/config.ini";
 constexpr const char* saltyNXToolboxPath = "sdmc:/atmosphere/contents/0000000000534C56/toolbox.json";
+
+// Glass rendering is supported only on overlay heaps of 6 MB or larger.
+inline bool modeGlassSupported() {
+    return ult::currentHeapSize >= ult::OverlayHeapSize::Size_6MB;
+}
+
+// A missing per-mode setting preserves the original glass behaviour.
+inline bool modeGlassEnabled(const char* section) {
+    return ult::parseValueFromIniSection(configIniPath, section, "frosted_glass") != "false";
+}
+
+inline void applyModeGlass(const char* section) {
+    // On 4 MB, leave the library settings untouched: its native limited-memory
+    // path already disables glass. Do not even read the per-mode preference.
+    if (!modeGlassSupported()) return;
+    // The Ultrahand global switch remains the master switch.
+    ult::useFrostedGlass = ult::useFrostedGlass && modeGlassEnabled(section);
+}
+
 
 // SaltyNX version from its toolbox.json ({"name":"SaltyNX", ..., "version":"2.1.4"}),
 // cleaned the same way Ultrahand cleans the nx-ovlloader version (digits/dots/'+').
@@ -117,9 +155,45 @@ inline std::string localizeSubtitle(const std::string& subtitle) {
     return sub;
 }
 
+
+// A few original English labels are shared by different menu controls.
+// An optional contextual JSON key keeps their distinct custom translations
+// without changing the original English label or internal configuration key.
+inline std::string localizedContextLabel(const std::string& original, const std::string& context) {
+    const std::string key = original + " [" + context + "]";
+    std::shared_lock<std::shared_mutex> lock(tsl::gfx::s_translationCacheMutex);
+    const auto it = ult::translationCache.find(key);
+    return it != ult::translationCache.end() ? it->second : original;
+}
+
+// Translate format strings before inserting live values. The renderer only sees
+// the formatted result, so its normal exact-string translation cannot do this.
+inline std::string localizedPrintfFormat(const std::string& original) {
+    std::string translated;
+    {
+        std::shared_lock<std::shared_mutex> lock(tsl::gfx::s_translationCacheMutex);
+        const auto it = ult::translationCache.find(original);
+        if (it == ult::translationCache.end() || it->second == original) return original;
+        translated = it->second;
+    }
+    auto conversions = [](const std::string& format, std::vector<std::string>& result) {
+        for (size_t i = 0; (i = format.find('%', i)) != std::string::npos;) {
+            size_t end = format.find_first_of("diouxXfFeEgGaAcspn%", i + 1);
+            if (end == std::string::npos) return false;
+            result.push_back(format.substr(i, end - i + 1));
+            i = end + 1;
+        }
+        return true;
+    };
+    std::vector<std::string> expected, actual;
+    if (!conversions(original, expected) || !conversions(translated, actual) || expected != actual)
+        return original;
+    return translated;
+}
+
 std::string filename;
 std::string filepath;
-std::string keyCombo = "ZL+ZR+DDOWN"; // default Ultrahand Menu combo
+std::string keyCombo = "L+DDOWN+RSTICK"; // default Ultrahand Menu combo
 
 //Misc2
 MmuRequest nvdecRequest;
@@ -1307,11 +1381,11 @@ namespace repoHaptics {
 // reposition / focus-mode call sites.
 inline void triggerRepositionOnFeedback() {
     triggerOnFeedback();                                  // sound (+ rumble if enabled)
-    if (!ult::useHapticFeedback) repoHaptics::rumble(false);
+    if (!(feedbackFromTouch() ? ult::useTouchHaptics : ult::useButtonHaptics)) repoHaptics::rumble(false);
 }
 inline void triggerRepositionOffFeedback(bool doubleClick = false) {
     triggerOffFeedback(doubleClick);                      // sound (+ rumble if enabled)
-    if (!ult::useHapticFeedback) repoHaptics::rumble(doubleClick);
+    if (!(feedbackFromTouch() ? ult::useTouchHaptics : ult::useButtonHaptics)) repoHaptics::rumble(doubleClick);
 }
 
 // ── Game focus detection (HOME menu vs. in-game) ─────────────────────────────
@@ -1792,12 +1866,20 @@ static constexpr PowerDomainId domains[] = {
 };
 
 
+// Monitor modes draw live glass at display cadence; their sensor intervals
+// and CPU idle-tick denominator still use the configured monitoring rate.
+static u8 monitorSensorRate = 0;
+static u64 sensorPollIntervalNs() {
+    const u8 rate = monitorSensorRate ? monitorSensorRate : TeslaFPS;
+    return 1'000'000'000ULL / std::max<u8>(1, rate);
+}
+
 // Stuff that doesn't need multithreading
 void Misc(void*) {
     // Use the same interval as CheckCore/FPSCounter so temps/GPU/RAM data
     // updates at the overlay refresh rate rather than the old hardcapped 10 Hz.
     // At very low frame rates (< 10 fps) the original safety floor still applies.
-    const uint64_t timeout_ns = 1'000'000'000ULL / (TeslaFPS > 0 ? TeslaFPS : 1);
+    const uint64_t timeout_ns = sensorPollIntervalNs();
     const bool isUsingEOSorHOC = g_isUsingEOSorHOC;  // cached at init — no IPC cost
 
     // Initialize voltage reading if needed
@@ -2395,7 +2477,7 @@ void Misc3(void*) {
 
         mutexUnlock(&mutex_Misc);
 
-    } while (!leventWait(&threadexit, 1'000'000'000ULL / TeslaFPS)); // rate-follow TeslaFPS like Misc/CheckCore
+    } while (!leventWait(&threadexit, sensorPollIntervalNs()));
 
     // Cleanup voltage reading if initialized
     if (canReadVoltages) {
@@ -2463,7 +2545,7 @@ void Misc3(void*) {
 //}
 
 void CheckCore(void* idletick_ptr) {
-    const uint64_t timeout_ns = 1'000'000'000ULL / (TeslaFPS > 0 ? TeslaFPS : 1);
+    const uint64_t timeout_ns = sensorPollIntervalNs();
     std::atomic<uint64_t>* idletick = (std::atomic<uint64_t>*)idletick_ptr;
     while (true) {
         // Sleep gate: idle-tick deltas measured during sleep are meaningless.
@@ -2544,7 +2626,7 @@ void CloseThreads() {
 
 //Separate functions dedicated to "FPS Counter" mode
 void FPSCounter(void*) {
-    const uint64_t timeout_ns = 1'000'000'000ULL / (TeslaFPS > 0 ? TeslaFPS : 1);
+    const uint64_t timeout_ns = sensorPollIntervalNs();
     do {
         // Halt during sleep — NxFps shared memory is owned by the suspended
         // game process; reads during sleep produce stale/garbage tick deltas.
@@ -3225,8 +3307,8 @@ struct ResolutionSettings {
 // Shared initialiser for the configurable Switch 2 frame border. Every overlay
 // settings struct that carries a border (Mini / FPS Counter / FPS Graph / Game
 // Resolutions) exposes the same field names, so a single function template fills
-// all of them. Defaults: border ON, dynamic wheel ON, 1.0 sp thick (stored as
-// tenths: 10), flat fallback teal (#2DFF), wheel = muted slate palette.
+// all of them. Defaults: border ON, dynamic wheel ON, flat fallback cobalt
+// (#04AF), and the Switch 2 widget border palette. Thickness is set per mode.
 template <typename S>
 ALWAYS_INLINE void initBorderDefaults(S* s) {
     s->useBorder = true;
@@ -3234,13 +3316,13 @@ ALWAYS_INLINE void initBorderDefaults(S* s) {
     s->useBorderCW = true;
     // borderThickness is set per-mode by the caller immediately after this call.
     convertStrToRGBA4444("#04AF", &(s->borderColor));           // Cobalt
-    // Values are the configurator palette entries of the same names (full opacity).
-    convertStrToRGBA4444("#008F", &(s->borderWheelColor1));     // anchor0 UR            (Navy)
-    convertStrToRGBA4444("#802F", &(s->borderWheelColor2));     // anchor2 LL            (Burgundy)
-    convertStrToRGBA4444("#06FF", &(s->borderWheelColor3));     // anchor1 bright        (Royal Blue)
-    convertStrToRGBA4444("#B22F", &(s->borderWheelColor3Deep)); // anchor1 deep          (Crimson)
-    convertStrToRGBA4444("#404F", &(s->borderWheelColor4));     // anchor3 bright        (Deep Purple)
-    convertStrToRGBA4444("#93CF", &(s->borderWheelColor4Deep)); // anchor3 deep          (Amethyst)
+    // Switch 2 widget border palette (full opacity).
+    convertStrToRGBA4444("#06FF", &(s->borderWheelColor1));     // anchor0 UR
+    convertStrToRGBA4444("#87FF", &(s->borderWheelColor2));     // anchor2 LL
+    convertStrToRGBA4444("#EFFF", &(s->borderWheelColor3));     // anchor1 bright
+    convertStrToRGBA4444("#AEFF", &(s->borderWheelColor3Deep)); // anchor1 deep
+    convertStrToRGBA4444("#FDDF", &(s->borderWheelColor4));     // anchor3 bright
+    convertStrToRGBA4444("#FBBF", &(s->borderWheelColor4Deep)); // anchor3 deep
     s->wheelPeriod = 16;  // seconds per full wheel rotation (pulse is locked at 4 per turn)
 }
 
@@ -3286,41 +3368,42 @@ ALWAYS_INLINE void GetConfigSettings(MiniSettings* settings) {
     // Initialize defaults
     settings->realFrequencies = true;
     settings->realVolts = true;
-    settings->showFullCPU = true;
-    settings->showFullCPUMaxCore012 = true;
-    settings->showStackedFullCPU = true;
+    settings->showFullCPU = false;
+    settings->showFullCPUMaxCore012 = false;
+    settings->showStackedFullCPU = false;
     settings->showFullResolution = true;
     settings->showPrimaryResolution = false;
     settings->showFanPercentage = true;
     settings->prioritizeMax169 = false;
     settings->useDynamicColors = true;
     settings->showSOCVoltage = true;
-    settings->showStackedFanSOC = true;
-    settings->showStackedVDDQ = true;
-    settings->showCPUTemp = false;
-    settings->showGPUTemp = false;
-    settings->showRAMTemp = false;
-    settings->showStackedCPUTemp = true;
-    settings->showStackedGPUTemp = true;
-    settings->showStackedRAMTemp = true;
+    settings->showStackedFanSOC = false;
+    settings->showStackedVDDQ = false;
+    settings->showCPUTemp = true;
+    settings->showGPUTemp = true;
+    settings->showRAMTemp = true;
+    settings->showStackedCPUTemp = false;
+    settings->showStackedGPUTemp = false;
+    settings->showStackedRAMTemp = false;
     settings->voltageAtEndCPU = true;
     settings->voltageAtEndGPU = true;
     settings->voltageAtEndRAM = true;
     settings->voltageAtEndTMP = true;
     settings->showVDDQ = true;
     settings->showVDD2 = true;
-    settings->decimalVDD2 = false;
+    settings->decimalVDD2 = true;
     settings->showDTC = true;
-    settings->useDTCSymbol = true;
+    settings->useDTCSymbol = false;
     settings->showStopwatch = true;
     settings->useIntegerFPS = false;
-    settings->showFpsGraph = true;
-    settings->dtcFormat1 = "%a, %b %d";
-    settings->dtcFormat2 = "%H:%M:%S";
+    settings->showFpsGraph = false;
+    settings->disableScreenshots = false;
+    settings->dtcFormat1 = "%A, %Y-%m-%d";
+    settings->dtcFormat2 = "%l:%M %p";
     settings->dtcFormat  = settings->dtcFormat1 + ult::DIVIDER_SYMBOL + settings->dtcFormat2;
-    settings->handheldFontSize = 15;
-    settings->dockedFontSize = 15;
-    settings->docked1080pFontSize = 21;
+    settings->handheldFontSize = 13;
+    settings->dockedFontSize = 13;
+    settings->docked1080pFontSize = 18;
     settings->use1080pDocked = true;
     settings->spacing = 15;            // 1.5 sp
     settings->horizontalPadding = 34;  // 3.4 sp (trailing/right-side text padding)
@@ -3332,14 +3415,14 @@ ALWAYS_INLINE void GetConfigSettings(MiniSettings* settings) {
     convertStrToRGBA4444("#2DFF", &(settings->separatorColor));
     convertStrToRGBA4444("#2DFF", &(settings->catColor));
     convertStrToRGBA4444("#FFFF", &(settings->textColor));
-    settings->show = "DTC+BAT+CPU+GPU+RAM+TMP+RES+FPS";
+    settings->show = "DTC+BAT+CPU+GPU+RAM+MEM+TMP+FPS+RES";
     settings->showLabels = true;
     settings->showRAMLoad = true;
     settings->showRAMLoadCPUGPU = false;
-    settings->showStackedRAMLoadCPUGPU = true;
-    settings->showRAMBandwidth = true;
-    settings->showStackedRAMBandwidth = true;
-    settings->showComponentTemps = true;
+    settings->showStackedRAMLoadCPUGPU = false;
+    settings->showRAMBandwidth = false;
+    settings->showStackedRAMBandwidth = false;
+    settings->showComponentTemps = false;
     settings->showSocPcbSkinTemps = true;
     settings->invertBatteryDisplay = true;
     settings->showStackedBAT = false;
@@ -3353,7 +3436,7 @@ ALWAYS_INLINE void GetConfigSettings(MiniSettings* settings) {
     settings->touchMoveDelayMs = 500;
     settings->buttonMoveDelayMs = 1000;
     initBorderDefaults(settings);
-    settings->borderThickness = 8; // 0.8 sp (Mini default)
+    settings->borderThickness = 6; // 0.6 sp (Mini default)
 
     // Open and read file efficiently
     FILE* configFile = fopen(configIniPath, "r");
@@ -3392,6 +3475,8 @@ ALWAYS_INLINE void GetConfigSettings(MiniSettings* settings) {
     it = section.find("sample_rate");
     if (it != section.end()) {
         settings->sampleRate = std::clamp(atol(it->second.c_str()), 1L, (long)settings->refreshRate);
+    } else {
+        settings->sampleRate = std::min(settings->sampleRate, settings->refreshRate);
     }
     // Process boolean flags
     it = section.find("real_freqs");
@@ -3859,43 +3944,43 @@ ALWAYS_INLINE void GetConfigSettings(MicroSettings* settings) {
     // Initialize defaults
     settings->realFrequencies = true;
     settings->realVolts = true;
-    settings->showFullCPU = true;
+    settings->showFullCPU = false;
     settings->showFullCPUMaxCore012 = false;
-    settings->showStackedFullCPU = true;
-    settings->showFullResolution = false;
-    settings->showPrimaryResolution = true;
+    settings->showStackedFullCPU = false;
+    settings->showFullResolution = true;
+    settings->showPrimaryResolution = false;
     settings->showSOCVoltage = true;
     settings->prioritizeMax169 = false;
-    settings->showStackedFanSOC = true;  // default: fan+volt stacked
-    settings->showStackedVDDQ = true;   // default: VDD2+VDDQ stacked
-    settings->showCPUTemp = true;
-    settings->showGPUTemp = true;
-    settings->showRAMTemp = true;
-    settings->showStackedCPUTemp = true;
-    settings->showStackedGPUTemp = true;
-    settings->showStackedRAMTemp = true;
+    settings->showStackedFanSOC = false;  // default: fan+volt stacked
+    settings->showStackedVDDQ = false;   // default: VDD2+VDDQ stacked
+    settings->showCPUTemp = false;
+    settings->showGPUTemp = false;
+    settings->showRAMTemp = false;
+    settings->showStackedCPUTemp = false;
+    settings->showStackedGPUTemp = false;
+    settings->showStackedRAMTemp = false;
     settings->voltageAtEndCPU = true;
     settings->voltageAtEndGPU = true;
     settings->voltageAtEndRAM = true;
     settings->voltageAtEndTMP = true;
     settings->showFanPercentage = true;
     settings->useDynamicColors = true;
-    settings->showVDDQ = false;
+    settings->showVDDQ = true;
     settings->showVDD2 = true;
-    settings->decimalVDD2 = false;
+    settings->decimalVDD2 = true;
     settings->showDTC = true;
     settings->useDTCSymbol = true;
     settings->showStopwatch = true;
     settings->useIntegerFPS = true;
-    settings->dtcFormat1 = "%a, %b %d";
-    settings->dtcFormat2 = "%H:%M:%S";
-    settings->dtcFormat  = settings->dtcFormat1 + ult::DIVIDER_SYMBOL + settings->dtcFormat2;
-    settings->invertBatteryDisplay = true;
-    settings->showStackedBAT = true;
-    settings->showStackedDTC = true;
-    settings->handheldFontSize = 15;
-    settings->dockedFontSize = 15;
-    settings->docked1080pFontSize = 21;
+    settings->dtcFormat1 = "%l:%M %p";
+    settings->dtcFormat2 = "⋯";
+    settings->dtcFormat  = settings->dtcFormat1;
+    settings->invertBatteryDisplay = false;
+    settings->showStackedBAT = false;
+    settings->showStackedDTC = false;
+    settings->handheldFontSize = 13;
+    settings->dockedFontSize = 13;
+    settings->docked1080pFontSize = 18;
     settings->use1080pDocked = true;
     settings->alignTo = 1; // CENTER
     convertStrToRGBA4444("#000A", &(settings->backgroundColor));
@@ -3903,15 +3988,15 @@ ALWAYS_INLINE void GetConfigSettings(MicroSettings* settings) {
     convertStrToRGBA4444("#2DFF", &(settings->separatorColor));
     convertStrToRGBA4444("#2DFF", &(settings->catColor));
     convertStrToRGBA4444("#FFFF", &(settings->textColor));
-    settings->show = "FPS+CPU+GPU+RAM+TMP+BAT+DTC";
+    settings->show = "FPS+CPU+GPU+RAM+TMP+DTC+BAT";
     settings->showRAMLoad = true;
     settings->showRAMLoadCPUGPU = false;
-    settings->showStackedRAMLoadCPUGPU = true;
-    settings->showRAMBandwidth = true;
-    settings->showStackedRAMBandwidth = true;
+    settings->showStackedRAMLoadCPUGPU = false;
+    settings->showRAMBandwidth = false;
+    settings->showStackedRAMBandwidth = false;
     settings->showComponentTemps = true;
-    settings->showSocPcbSkinTemps = true;
-    settings->showStackedTemps = true;
+    settings->showSocPcbSkinTemps = false;
+    settings->showStackedTemps = false;
     settings->setPosBottom = false;
     settings->disableScreenshots = false;
     settings->refreshRate = 30;  // matches Mini
@@ -3957,6 +4042,8 @@ ALWAYS_INLINE void GetConfigSettings(MicroSettings* settings) {
     it = section.find("sample_rate");
     if (it != section.end()) {
         settings->sampleRate = std::clamp(atol(it->second.c_str()), 1L, (long)settings->refreshRate);
+    } else {
+        settings->sampleRate = std::min(settings->sampleRate, settings->refreshRate);
     }
 
     // Process boolean flags
@@ -4396,9 +4483,9 @@ ALWAYS_INLINE void GetConfigSettings(MicroSettings* settings) {
 
 ALWAYS_INLINE void GetConfigSettings(FpsCounterSettings* settings) {
     // Initialize defaults
-    settings->handheldFontSize = 40;
-    settings->dockedFontSize = 40;
-    settings->docked1080pFontSize = 68;  // ~40 × 1.5 — visually matches 720p docked size
+    settings->handheldFontSize = 20;
+    settings->dockedFontSize = 20;
+    settings->docked1080pFontSize = 40;  // ~40 × 1.5 — visually matches 720p docked size
     settings->use1080pDocked = true;
     convertStrToRGBA4444("#000A", &(settings->backgroundColor));
     convertStrToRGBA4444("#000F", &(settings->focusBackgroundColor));
@@ -4586,9 +4673,8 @@ ALWAYS_INLINE void GetConfigSettings(FpsGraphSettings* settings) {
     //settings->setPos = 0;
     convertStrToRGBA4444("#000A", &(settings->backgroundColor));
     convertStrToRGBA4444("#000F", &(settings->focusBackgroundColor));
-    convertStrToRGBA4444("#2DFF", &(settings->fpsColor));
-    convertStrToRGBA4444("#2DFF", &(settings->borderColor));
-    convertStrToRGBA4444("#0AAF", &(settings->dashedLineColor));
+    convertStrToRGBA4444("#EEEF", &(settings->fpsColor));
+    convertStrToRGBA4444("#CCCF", &(settings->dashedLineColor));
     convertStrToRGBA4444("#FFFF", &(settings->maxFPSTextColor));
     convertStrToRGBA4444("#FFFF", &(settings->minFPSTextColor));
     convertStrToRGBA4444("#0F0F", &(settings->mainLineColor));
@@ -4602,7 +4688,7 @@ ALWAYS_INLINE void GetConfigSettings(FpsGraphSettings* settings) {
     settings->refreshRate = 30;
     settings->sampleRate = 3;  // default sample_rate for fps-graph
     settings->useDynamicColors = true;
-    settings->useIntegerFPS = true;
+    settings->useIntegerFPS = false;
     settings->disableScreenshots = false;
 
     settings->frameOffsetX = 0;
@@ -4681,6 +4767,8 @@ ALWAYS_INLINE void GetConfigSettings(FpsGraphSettings* settings) {
     it = section.find("sample_rate");
     if (it != section.end())
         settings->sampleRate = (uint8_t)std::clamp(atol(it->second.c_str()), 1L, (long)settings->refreshRate);
+    else
+        settings->sampleRate = std::min(settings->sampleRate, settings->refreshRate);
 
     it = section.find("use_dynamic_colors");
     if (it != section.end()) {
@@ -4799,10 +4887,10 @@ ALWAYS_INLINE void GetConfigSettings(FullSettings* settings) {
     settings->useDynamicColors = true;
     settings->disableScreenshots = false;
     settings->buttonMoveDelayMs = 1000;  // same default as every other mode
-    convertStrToRGBA4444("#0009", &(settings->backgroundColor));
+    convertStrToRGBA4444("#000A", &(settings->backgroundColor));
     convertStrToRGBA4444("#000F", &(settings->focusBackgroundColor));
     convertStrToRGBA4444("#2DFF", &(settings->separatorColor));
-    convertStrToRGBA4444("#8FFF", &(settings->catColor1));
+    convertStrToRGBA4444("#2DFF", &(settings->catColor1));
     convertStrToRGBA4444("#8CFF", &(settings->catColor2));
     convertStrToRGBA4444("#FFFF", &(settings->textColor));
 
@@ -4840,6 +4928,8 @@ ALWAYS_INLINE void GetConfigSettings(FullSettings* settings) {
     it = section.find("sample_rate");
     if (it != section.end()) {
         settings->sampleRate = std::clamp(atol(it->second.c_str()), 1L, (long)settings->refreshRate);
+    } else {
+        settings->sampleRate = std::min(settings->sampleRate, settings->refreshRate);
     }
 
     // Process layer position
@@ -4967,7 +5057,7 @@ ALWAYS_INLINE void GetConfigSettings(ResolutionSettings* settings) {
     // Initialize defaults
     convertStrToRGBA4444("#000A", &(settings->backgroundColor));
     convertStrToRGBA4444("#000F", &(settings->focusBackgroundColor));
-    convertStrToRGBA4444("#8FFF", &(settings->catColor));
+    convertStrToRGBA4444("#2DFF", &(settings->catColor));
     //convertStrToRGBA4444("#8CFF", &(settings->catColor2));
     convertStrToRGBA4444("#FFFF", &(settings->textColor));
     settings->refreshRate = 30;        // smooth redraw / border animation (matches Mini)
@@ -5019,6 +5109,8 @@ ALWAYS_INLINE void GetConfigSettings(ResolutionSettings* settings) {
     it = section.find("sample_rate");
     if (it != section.end()) {
         settings->sampleRate = std::clamp(atol(it->second.c_str()), 1L, (long)settings->refreshRate);
+    } else {
+        settings->sampleRate = std::min(settings->sampleRate, settings->refreshRate);
     }
 
     // Process corner_radius (tenths of a space; converted to px at draw time)

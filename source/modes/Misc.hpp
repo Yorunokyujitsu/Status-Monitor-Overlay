@@ -26,7 +26,7 @@ void EndMiscThread() {
 
 class MiscOverlay : public tsl::Gui {
 private:
-    char DSP_Load_c[16];
+    char DSP_Load_c[96];
     // Separated value buffers for NV clocks
     char NVDEC_value_c[16] = "";
     char NVENC_value_c[16] = "";
@@ -103,19 +103,19 @@ public:
                 renderer->drawString("Network", false, X_OFFSET, 255, 20, (settings.catColor1));
                 if (!Nifm_internet_rc) {
                     if (NifmConnectionType == NifmInternetConnectionType_WiFi) {
-                        renderer->drawString("Type: Wi-Fi", false, X_OFFSET, 280, 18, (settings.catColor2));
+                        renderer->drawString("Type: Wi-Fi", false, X_OFFSET+15, 280, 18, (settings.catColor2));
                         if (!Nifm_profile_rc) {
                             if (Nifm_showpass)
-                                renderer->drawString(Nifm_pass, false, X_OFFSET, 305, 15, (settings.textColor));
+                                renderer->drawString(Nifm_pass, false, X_OFFSET+15, 305, 15, (settings.textColor));
                             else
-                                renderer->drawString("Press Y to show password", false, X_OFFSET, 305, 15, (settings.textColor));
+                                renderer->drawString("Press Y to show password", false, X_OFFSET+15, 305, 15, (settings.textColor));
                         }
                     }
                     else if (NifmConnectionType == NifmInternetConnectionType_Ethernet)
-                        renderer->drawString("Type: Ethernet", false, X_OFFSET, 280, 18, (settings.textColor));
+                        renderer->drawString("Type: Ethernet", false, X_OFFSET+15, 280, 17, (settings.textColor));
                 }
                 else
-                    renderer->drawString("Type: Not connected", false, X_OFFSET, 280, 18, (settings.textColor));
+                    renderer->drawString("Type: Not connected", false, X_OFFSET+15, 280, 17, (settings.textColor));
             }
 
             
@@ -130,7 +130,7 @@ public:
 
     virtual void update() override {
 
-        snprintf(DSP_Load_c, sizeof DSP_Load_c, "DSP usage: %u%%", DSP_Load_u);
+        snprintf(DSP_Load_c, sizeof DSP_Load_c, localizedPrintfFormat("DSP usage: %u%%").c_str(), DSP_Load_u);
         
         // Format just the values for NV clocks
         snprintf(NVDEC_value_c, sizeof(NVDEC_value_c), "%.1f MHz", (float)NVDEC_Hz / 1000000);

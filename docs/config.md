@@ -1,6 +1,6 @@
 # Configuration file
 
-Configuration file is in `sdmc:/config/status-monitor/`. By default it's named `config.ini.template`. To be detected by overlay it must be renamed to `config.ini`.
+Configuration file is in `sdmc:/config/Status-Monitor/`. By default it's named `config.ini.template`. To be detected by overlay it must be renamed to `config.ini`.
 
 ---
 

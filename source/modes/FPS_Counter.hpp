@@ -2,7 +2,25 @@ class MainMenu;
 
 class com_FPS : public tsl::Gui {
 private:
-    char FPSavg_c[8];
+    char FPSavg_c[8] = "--";
+    const char* displayText = "--";
+    // Mode settings are loaded once in the constructor. Track the fields that
+    // can still change between samples. Record only an actually drawn frame.
+    struct CounterFrame {
+        std::string text;
+        size_t fontSize;
+        int x, y;
+        u16 layerX, layerY, layerWidth, layerHeight;
+        bool dragging, textBorder;
+        bool operator==(const CounterFrame&) const = default;
+    };
+    CounterFrame lastDrawn{};
+    bool haveDrawnCounter = false;
+    CounterFrame currentFrame() const {
+        return {displayText, fontsize, frameOffsetX, frameOffsetY,
+                tsl::cfg::LayerPosX, tsl::cfg::LayerPosY, tsl::cfg::LayerWidth,
+                tsl::cfg::LayerHeight, isDragging, ult::useTextBorder};
+    }
     FpsCounterSettings settings;
     size_t fontsize = 0;
     ApmPerformanceMode performanceMode = ApmPerformanceMode_Invalid;
@@ -31,6 +49,14 @@ private:
 
     u64 lastDataUpdateTick = 0;
 
+    void updateGlassRate() const {
+        const tsl::Color background = isDragging ? settings.focusBackgroundColor : settings.backgroundColor;
+        const bool glass = background.a && ult::useFrostedGlass && !ult::disableTransparency &&
+            !ult::limitedMemory && !ult::glassFallback.load(std::memory_order_acquire) &&
+            (ult::currentHeapSize != ult::OverlayHeapSize::Size_6MB || compactPanelFrame);
+        TeslaFPS = glass ? 60 : settings.refreshRate;
+    }
+
     bool originalUseRightAlignment = ult::useRightAlignment;
     
     struct ButtonState {
@@ -54,7 +80,7 @@ private:
             const int layerViX   = std::max(0, std::min(contentViX - (int)framePadding, maxLayerX));
             _frameOffsetX1080    = contentViX - layerViX;
 
-            if (!ult::limitedMemory) {
+            if (!compactPanelFrame) {
                 // Full 1080p: 832x1080 layer pinned at Y=0 — always top+bottom anchored.
                 tsl::gfx::Renderer::get().setLayerPos(layerViX, 0);
                 return;
@@ -79,7 +105,7 @@ private:
             tsl::gfx::Renderer::get().setLayerPos(layerViX, layerViY);
             return;
         }
-        if (!ult::limitedMemory) return;
+        if (!compactPanelFrame) return;
         const int pos = std::max(std::min(
             (int)(frameOffsetX * 1.5f + 0.5f) - tsl::impl::currentUnderscanPixels.first,
             1280 - 32 - tsl::impl::currentUnderscanPixels.first), 0);
@@ -97,7 +123,7 @@ public:
         // ult::windowedLayerPixelPerfect is set by main() via setup1080pIfEnabled
         // before tsl::loop<> is called.
         const bool is1080p      = ult::windowedLayerPixelPerfect;
-        const bool isLimited1080p = is1080p && ult::limitedMemory;
+        const bool isLimited1080p = is1080p && compactPanelFrame;
         displayScale = is1080p ? 1.5f : 1.0f;
         screenWidth  = is1080p ?  832 : 1280;
         screenHeight = isLimited1080p ? 554 : (is1080p ? 1080 : 720);
@@ -126,7 +152,8 @@ public:
         updateLayerPos();
         
         FullMode = false;
-        TeslaFPS = settings.refreshRate;
+        monitorSensorRate = settings.refreshRate;
+        updateGlassRate();
         if (settings.disableScreenshots) {
             tsl::gfx::Renderer::get().removeScreenshotStacks();
         }
@@ -285,7 +312,7 @@ public:
                     }
                 }
                 
-                if (ult::limitedMemory) {
+                if (compactPanelFrame) {
                     static auto lastUnderscanPixels = std::make_pair(0, 0);
 
                     if (lastUnderscanPixels != tsl::impl::currentUnderscanPixels) {
@@ -311,6 +338,7 @@ public:
 
         TeslaFPS = 60;
         EndFPSCounterThread();
+        monitorSensorRate = 0;
         FullMode = true;
         fixForeground = true;
         ult::useRightAlignment = originalUseRightAlignment;
@@ -319,7 +347,7 @@ public:
         }
         deactivateOriginalFooter = false;
 
-        if (ult::limitedMemory)
+        if (compactPanelFrame)
             ult::layerEdge = (ult::useRightAlignment && ult::correctFrameSize) ? (1280 - 448) : 0;
     }
 
@@ -328,7 +356,7 @@ public:
         auto* Status = new tsl::elm::CustomDrawer([this](tsl::gfx::Renderer *renderer, u16 x, u16 y, u16 w, u16 h) {
             // Calculate text dimensions
             const auto [textWidth, textHeight] = renderer->getTextDimensions(
-                (FPSavg != 254.0) ? FPSavg_c : "--", false, fontsize
+                displayText, false, fontsize
             );
 
             const size_t margin = (fontsize / 8);
@@ -380,7 +408,7 @@ public:
                     (int)((maxLayerX1080 + std::max(0, maxBufX1080)) / 1.5f));
                 frameOffsetX = std::max(minFrameX, std::min(maxFrameX, frameOffsetX));
 
-                if (!ult::limitedMemory) {
+                if (!compactPanelFrame) {
                     // Full 1080p: Y runs 0..1080 in framebuffer space.
                     const int minFrameY = (int)framePadding;
                     const int maxFrameY = screenHeight - (int)framePadding - (int)totalHeight;
@@ -399,13 +427,13 @@ public:
 
                 posX = std::max((int)framePadding,
                     std::min(_frameOffsetX1080, screenWidth - (int)totalWidth - (int)framePadding));
-                if (!ult::limitedMemory) {
+                if (!compactPanelFrame) {
                     posY = frameOffsetY; // 1:1 with framebuffer in full 1080p
                 } else {
                     posY = std::max((int)framePadding,
                         std::min(_frameOffsetY1080, screenHeight - (int)totalHeight - (int)framePadding));
                 }
-            } else if (ult::limitedMemory) {
+            } else if (compactPanelFrame) {
                 // Legacy limited-memory mode (448px wide layer, 720p).
                 const int minFrameX = (int)framePadding;
                 const int maxFrameX = 1280 - (int)framePadding - (int)totalWidth;
@@ -437,8 +465,13 @@ public:
             const s32 borderOffset = settings.useBorder ? 1 : 0;
             // Corner radius in sp (tenths of a space) -> px. _crSpace is already
             // computed above (reused from the borderThicknessPx calculation).
-            const s32 cornerRadius = (s32)(_crSpace * (float)settings.cornerRadiusSp / 10.0f + 0.5f);
-            renderer->drawRoundedRectSingleThreaded(
+            const s32 requestedRadius = (s32)(_crSpace * (float)settings.cornerRadiusSp / 10.0f + 0.5f);
+            // Keep opposite corner arcs disjoint even for narrow text such as "--".
+            const s32 panelWidth = static_cast<s32>(totalWidth) - 2 * borderOffset;
+            const s32 panelHeight = static_cast<s32>(totalHeight) - 2 * borderOffset;
+            const s32 maxRadius = std::max<s32>(0, (std::min(panelWidth, panelHeight) - 1) / 2);
+            const s32 cornerRadius = std::clamp<s32>(requestedRadius, 0, maxRadius);
+            drawRoundedPanel(renderer,
                 posX + borderOffset, 
                 posY + borderOffset, 
                 totalWidth - (2*borderOffset), 
@@ -464,13 +497,17 @@ public:
             
             // Draw the text
             renderer->drawString(
-                (FPSavg != 254.0) ? FPSavg_c : "--",
+                displayText,
                 false, 
                 textX, 
                 textY, 
                 fontsize, 
                 settings.textColor
             );
+            if (renderer->fullColorUi()) {
+                lastDrawn = currentFrame();
+                haveDrawnCounter = true;
+            }
         });
 
         tsl::elm::HeaderOverlayFrame* rootFrame = new tsl::elm::HeaderOverlayFrame("", "");
@@ -480,6 +517,7 @@ public:
     }
 
     virtual void update() override {
+        updateGlassRate();
         apmGetPerformanceMode(&performanceMode);
 
         // ── Dock-state-change auto-relaunch (mirrors Mini) ────────────────
@@ -536,6 +574,12 @@ public:
             }
         }
     
+        displayText = FPSavg == 254.0f ? "--" : FPSavg_c;
+        tsl::gfx::Renderer::s_keepUi = haveDrawnCounter && !shouldUpdateData &&
+            !isDragging && !relaunchRequested && !ult::disableTransparency &&
+            !(settings.useBorder && settings.useDynamicBorder) &&
+            !ult::limitedMemory && ult::useFrostedGlass && lastDrawn == currentFrame();
+
         if (!skipOnce) {
             if (runOnce) {
                 if (!(tsl::notification && tsl::notification->isActive())) {
@@ -606,23 +650,23 @@ public:
                        : (screenWidth - (int)totalWidth - (int)framePadding);
 
         // Y bounds — use 720-logical space for limited 1080p (same as Mini).
-        const int logicalScreenH  = (ult::windowedLayerPixelPerfect && ult::limitedMemory) ? 720 : screenHeight;
+        const int logicalScreenH  = (ult::windowedLayerPixelPerfect && compactPanelFrame) ? 720 : screenHeight;
         const int overlayHeight   = (drawCachedHeight > 0) ? (int)drawCachedHeight : (int)totalHeight;
-        const int logicalOverlayH = (ult::windowedLayerPixelPerfect && ult::limitedMemory)
+        const int logicalOverlayH = (ult::windowedLayerPixelPerfect && compactPanelFrame)
                                   ? (int)(overlayHeight / 1.5f + 0.5f) : overlayHeight;
-        const int logicalPadding  = (ult::windowedLayerPixelPerfect && ult::limitedMemory)
+        const int logicalPadding  = (ult::windowedLayerPixelPerfect && compactPanelFrame)
                                   ? (int)(framePadding / 1.5f + 0.5f) : (int)framePadding;
         const int minY = logicalPadding;
         const int maxLayerY1080   = (int)tsl::cfg::ScreenHeight - (int)tsl::cfg::LayerHeight;
         const int maxBufY1080     = screenHeight - (int)framePadding - overlayHeight;
-        const int maxY = (ult::windowedLayerPixelPerfect && ult::limitedMemory)
+        const int maxY = (ult::windowedLayerPixelPerfect && compactPanelFrame)
                        ? std::max(minY, (int)((maxLayerY1080 + std::max(0, maxBufY1080)) / 1.5f))
                        : (logicalScreenH - logicalOverlayH - logicalPadding);
 
         // Y-movement rate normalisation — identical to Mini (see Mini.hpp for full comment).
         // Full 1080p is 1:1 with VI (1 frameOffsetY unit = 1 display px), while every
         // other mode produces 1.5 display px per unit.  Scale Y by 1.5 in full 1080p only.
-        const float yMovementScale = (ult::windowedLayerPixelPerfect && !ult::limitedMemory) ? 1.5f : 1.0f;
+        const float yMovementScale = (ult::windowedLayerPixelPerfect && !compactPanelFrame) ? 1.5f : 1.0f;
 
         const bool plusDragReady = buttonState.plusDragActive.load(std::memory_order_acquire);
 

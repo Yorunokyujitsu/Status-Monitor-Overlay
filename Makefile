@@ -38,7 +38,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 #   NACP building is skipped as well.
 #---------------------------------------------------------------------------------
 APP_TITLE	:=	Status Monitor
-APP_VERSION	:=	1.4.1+r5
+APP_VERSION	:=	1.4.1+r6
 TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
 SOURCES		:=	source
@@ -63,8 +63,11 @@ CFLAGS	:=	-g -Wall -Wno-address-of-packed-member -O3 -ffunction-sections -ffast-
 # For compiling Ultrahand Overlay only
 CFLAGS += -DIS_STATUS_MONITOR_DIRECTIVE=1
 
+# Enable widget localization
+CFLAGS   += -DUSING_WIDGET_DIRECTIVE=1
+
 # Enable appearance overriding
-UI_OVERRIDE_PATH := /config/status-monitor/
+UI_OVERRIDE_PATH := /config/Status-Monitor/
 CFLAGS += -DUI_OVERRIDE_PATH="\"$(UI_OVERRIDE_PATH)\""
 
 # Exception wrap utilization (for smaller compilation size)
@@ -198,7 +201,8 @@ $(BUILD):
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 	@rm -rf out/
 	@mkdir -p out/switch/.overlays/
-	@cp -a $(CURDIR)/config out/
+	@mkdir -p out/config/Status-Monitor/
+	@cp -a $(CURDIR)/lang out/config/Status-Monitor/
 	@cp $(CURDIR)/$(TARGET).ovl out/switch/.overlays/$(TARGET).ovl
 
 #---------------------------------------------------------------------------------
